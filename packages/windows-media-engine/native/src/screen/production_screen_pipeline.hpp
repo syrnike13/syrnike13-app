@@ -151,7 +151,7 @@ class ProductionScreenPipeline final {
   void runAdaptiveControl();
   void requestStartBitrate();
   void applyLoadLevel(ScreenLoadLevel level);
-  void applyResolutionScale(std::uint8_t step);
+  void applyResolutionScale(std::uint8_t step, std::uint64_t now_ms);
   [[nodiscard]] ScreenVideoProfile effectiveBox(std::uint8_t step) const noexcept;
   // The encoder's interval: the preset's, or half its rate under load.
   [[nodiscard]] std::int64_t frameIntervalUs() const noexcept;
@@ -209,6 +209,7 @@ class ProductionScreenPipeline final {
   std::unique_ptr<ScreenSchedulingBoost> scheduling_boost_;
   bool frame_rate_reduced_ = false;
   std::uint8_t network_scale_step_ = 0;
+  std::uint64_t scale_refused_until_ms_ = 0;
   ScreenEncoderRecoveryBudget encoder_recoveries_;
   std::chrono::steady_clock::time_point profile_deadline_{};
   mutable std::mutex mutex_;

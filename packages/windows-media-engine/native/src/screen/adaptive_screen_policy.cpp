@@ -292,10 +292,13 @@ AdaptiveDecision evaluateAdaptiveScreenPolicy(
     return d;
   }
   const bool decrease = stream < current_stream;
-  // Ignore minor (<10%) budget wander, including jitter across the 97% full-
-  // budget threshold, so the encoder is not thrashing bitrate updates.
+  // Decreases use a 10% deadband so minor budget dips (including audio
+  // fluctuations across the 97% full-budget threshold) do not thrash bitrate
+  // updates. Increases use a tighter 5% deadband so the encoder tracks WebRTC
+  // GCC's gradual ramp-up instead of stalling BWE in application-limited mode.
   const auto difference = decrease ? current_stream - stream : stream - current_stream;
-  if (target_fps == current_fps && difference < current_stream / 10 &&
+  const auto deadband = decrease ? current_stream / 10 : current_stream / 20;
+  if (target_fps == current_fps && difference < deadband &&
       target != tier.max_bitrate && target != tier.min_bitrate)
     return d;
   if (previous.last_change_ms && m.now_ms - *previous.last_change_ms <

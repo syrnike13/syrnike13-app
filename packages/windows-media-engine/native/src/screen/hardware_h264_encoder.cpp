@@ -640,21 +640,19 @@ void encoderWorker(
       if (result == S_OK) {
         VARIANT value{};
         value.vt = VT_UI4;
-        // ForceKeyFrame is documented to reset after ProcessInput. NVIDIA's
-        // MFT nevertheless retains control state that breaks later rate
-        // updates unless explicitly cleared. This changes no media type and
-        // runs before any new keyframe intent is issued below.
+        // Best-effort clear before bitrate control: NVIDIA's MFT retains
+        // keyframe control state that breaks later rate updates unless cleared,
+        // while some non-NVIDIA drivers reject writing 0 here even though live
+        // MeanBitRate updates still work.
         value.ulVal = 0;
-        result = codec->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &value);
-        if (result == S_OK) {
-          value.ulVal = bitrate->requested_bitrate;
+        (void)codec->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &value);
+        value.ulVal = bitrate->requested_bitrate;
 #if defined(WINDOWS_MEDIA_TEST_SET_BITRATE)
-          result = WINDOWS_MEDIA_TEST_SET_BITRATE(codec.Get(), &value);
+        result = WINDOWS_MEDIA_TEST_SET_BITRATE(codec.Get(), &value);
 #else
-          result = codec->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &value);
-          if (result == S_OK) applyVbvLimits(codec.Get(), bitrate->requested_bitrate);
+        result = codec->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &value);
+        if (result == S_OK) applyVbvLimits(codec.Get(), bitrate->requested_bitrate);
 #endif
-        }
         // Exact S_OK is the application result. S_FALSE means read-only, not
         // success. Property readback alone cannot establish live capability;
         // the hardware probe separately measures the resulting bitstream.

@@ -185,7 +185,7 @@ void ProductionScreenPipeline::runAdaptiveControl() {
   policy_state_ = decision.next;
   applyLoadLevel(load_governor_.observe(now, decision.local_measured,
       decision.local_pressure != AdaptiveReason::healthy, profile_.frames_per_second >= 60));
-  applyResolutionScale(decision.resolution_scale_step);
+  applyResolutionScale(decision.resolution_scale_step, now);
   {
     std::scoped_lock lock(mutex_);
     stats_.decision_reason = decision.reason;
@@ -266,22 +266,30 @@ ScreenVideoProfile ProductionScreenPipeline::effectiveBox(std::uint8_t step) con
   return box;
 }
 
-void ProductionScreenPipeline::applyResolutionScale(std::uint8_t step) {
-  if (step == network_scale_step_) return;
+void ProductionScreenPipeline::applyResolutionScale(std::uint8_t step, std::uint64_t now_ms) {
+  if (step == network_scale_step_) {
+    scale_refused_until_ms_ = 0;
+    return;
+  }
+  if (scale_refused_until_ms_ && now_ms < scale_refused_until_ms_) return;
   auto wanted = fitScreenOutput(effectiveBox(step), source_width_, source_height_);
   wanted.frames_per_second = output_.frames_per_second;
   if (wanted.width == output_.width && wanted.height == output_.height) {
     network_scale_step_ = step;
+    scale_refused_until_ms_ = 0;
     pending_output_.reset();
     return;
   }
   try {
     if (resizeOutput(wanted)) {
       network_scale_step_ = step;
+      scale_refused_until_ms_ = 0;
       pending_output_.reset();
     }
   } catch (const EncoderReplacementRefused&) {
     if (deviceLost()) throw;
+    // Back off MFT re-probing when a driver refuses the scaled output size.
+    scale_refused_until_ms_ = now_ms + 10'000;
   }
 }
 
@@ -294,6 +302,7 @@ void ProductionScreenPipeline::reconfigure(std::size_t target, std::uint64_t rev
     ++stats_.profile_changes;
     policy_state_ = {};
     network_scale_step_ = 0;
+    scale_refused_until_ms_ = 0;
     stats_.resolution_scale_step = 0;
     profile_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds{10};
   }

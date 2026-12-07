@@ -527,6 +527,21 @@ void noCliffOscillationAndResolutionScaling() {
   require(scale.state.resolution_scale_step == 0 && !scale.state.warning &&
           scale.sample.applied_bitrate == 8'000'000,
           "did not restore 1080p60 and full bitrate after 5s headroom");
+
+  // Gradual GCC recovery (+7% budget step) must advance within the 2s increase
+  // cooldown rather than stalling behind a 10% deadband in ALR, while a -7%
+  // downward dip is still absorbed without thrashing.
+  Trace ramp;
+  ramp.sample.applied_bitrate = 2'000'000;
+  ramp.state = recordAdaptiveBitrateAttempt(ramp.state, 0);
+  ramp.sample.now_ms = 500;
+  ramp.sample.sender_bitrate_allocation = 1'950'000;  // 95% -> 1.85M (-7.5% dip)
+  ramp.ticks(4);
+  require(ramp.changes.empty(), "minor -7.5% dip thrashed bitrate downward");
+  ramp.sample.sender_bitrate_allocation = 2'260'000;  // 95% -> 2.125M (+6.25% ramp)
+  ramp.ticks(1);
+  require(ramp.changes.size() == 1 && ramp.sample.applied_bitrate == 2'125'000,
+          "gradual +6.25% GCC recovery stalled behind increase deadband");
 }
 void loadGovernor() {
   using L = ScreenLoadLevel;
