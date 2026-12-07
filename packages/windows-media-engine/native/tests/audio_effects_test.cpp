@@ -118,6 +118,36 @@ void pitchMixStaysAligned() {
   require(ratio > 1.3f && ratio < 1.5f, "Pitch mix combed the voice");
 }
 
+void latencyRewrapKeepsSameEffectInstance() {
+  auto delay = std::make_shared<Delay>(48);
+  auto first_slot = std::make_shared<EffectSlot>(delay, 0.5f, true, "delay");
+  require(first_slot->latencySamples() == 48, "Initial wrapped latency mismatch");
+  require(&first_slot->effect() == delay.get(), "Slot did not wrap original effect");
+
+  // Re-wrapping the same shared AudioEffect in a new EffectSlot (as done on
+  // VST3 kLatencyChanged) keeps the exact same effect instance alive across
+  // EffectChainExchange handoff without destroying it.
+  auto second_slot = std::make_shared<EffectSlot>(first_slot->sharedEffect(), first_slot->mix(),
+                                                  first_slot->enabled(), first_slot->label());
+  require(&second_slot->effect() == delay.get(), "Re-wrapped slot did not preserve effect instance");
+
+  EffectChainExchange exchange;
+  auto first_chain = std::make_unique<EffectChain>();
+  first_chain->add(first_slot);
+  exchange.publish(std::move(first_chain));
+  require(exchange.acquire() != nullptr, "First chain not acquired");
+
+  auto second_chain = std::make_unique<EffectChain>();
+  second_chain->add(second_slot);
+  exchange.publish(std::move(second_chain));
+  first_slot.reset();
+  auto* active = exchange.acquire();
+  require(active != nullptr && &active->slot(0).effect() == delay.get(), "Active chain lost shared effect");
+  require(delay.use_count() == 3, "Retired chain should still hold first slot before collect()");
+  exchange.collect();
+  require(delay.use_count() == 2, "Retired slot should be released while active slot + local ref stay alive");
+}
+
 void chainExchangeHandsOver() {
   EffectChainExchange exchange;
   require(exchange.acquire() == nullptr && exchange.latest() == nullptr, "Empty exchange returned a chain");
@@ -233,6 +263,7 @@ int main() {
     slotMixRampsAndBypasses();
     dryPathFollowsLatency();
     pitchMixStaysAligned();
+    latencyRewrapKeepsSameEffectInstance();
     chainExchangeHandsOver();
     builtinsStayFiniteAndBounded();
     neutralBuiltinsPassVoice();

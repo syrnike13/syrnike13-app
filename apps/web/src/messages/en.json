@@ -238,17 +238,43 @@
         "title": "Microphone effects",
         "description": "Voice processing after noise suppression. Blend each effect into your clean voice with its Mix control. Use Test microphone to hear the result.",
         "add": "Add effect",
-        "search": "Search effects and plugins",
+        "pickerTitle": "Add microphone effect",
+        "pickerDescription": "Choose a built-in processor or an installed VST3 plugin.",
+        "search": "Search by name, vendor or category…",
+        "filterAll": "All ({count})",
+        "filterBuiltin": "Built-in ({count})",
+        "filterVst3": "VST3 ({count})",
         "builtinGroup": "Built-in",
         "pluginsGroup": "VST3 plugins",
+        "inChain": "In chain",
+        "foundSummary": "Found: {plugins} VST3 · {folders} folders",
         "noPlugins": "No plugins found",
         "scanning": "Looking for plugins…",
-        "rescan": "Refresh plugin list",
+        "rescan": "Rescan",
+        "folders": "VST3 folders",
+        "foldersTitle": "VST3 scan folders",
+        "foldersDescription": "Standard Windows folders are always scanned. Add extra folders to load plugins installed elsewhere.",
+        "addFolder": "Add folder",
+        "removeFolder": "Remove folder",
+        "systemFolder": "System",
+        "customFolder": "Custom",
+        "noCustomFolders": "No custom folders added yet.",
+        "scanFailuresTitle": "Failed to scan ({count})",
+        "masterEnable": "Effects active",
+        "masterBypassed": "Effects bypassed",
+        "masterToggleAria": "Toggle all microphone effects",
+        "presetsTitle": "Presets",
+        "presetPlaceholder": "Preset name…",
+        "savePreset": "Save preset",
+        "deletePreset": "Delete preset",
+        "noPresets": "No saved presets yet.",
+        "presetSlotsCount": "{count} effects",
         "empty": "No effects yet.",
         "mix": "Mix",
         "mixAria": "Mix of {name}",
         "enabledAria": "Enable {name}",
         "openEditor": "Open plugin window",
+        "openEditorShort": "Open",
         "moveUp": "Move up",
         "moveDown": "Move down",
         "remove": "Remove effect",
@@ -268,6 +294,13 @@
           "reverb": "Reverb",
           "pitch": "Voice pitch",
           "echo": "Echo"
+        },
+        "builtinDescription": {
+          "eq": "Adjust lows, mids and highs",
+          "compressor": "Evens out voice loudness",
+          "reverb": "Adds room space to your voice",
+          "pitch": "Shifts voice pitch up or down",
+          "echo": "Simple delay with repeats"
         },
         "param": {
           "lowGainDb": "Low",
@@ -359,6 +392,10 @@
         "toggle-vad": {
           "label": "Toggle Voice Activity / Push-to-Talk",
           "description": "Switches microphone activation between voice activity and holding a key."
+        },
+        "toggle-audio-effects": {
+          "label": "Toggle microphone effects",
+          "description": "Immediately bypasses or re-enables all microphone effects and VST3 plugins."
         }
       }
     },
@@ -1625,6 +1662,11 @@
       "soon": "Coming soon",
       "activities": "Activities",
       "soundboard": "Soundboard",
+      "effects": "Microphone effects",
+      "effectsOff": "Bypassed",
+      "effectsEmpty": "None",
+      "effectsActiveSummary": "{count} active",
+      "effectsConfigure": "Configure effects…",
       "activitiesNoPermission": "Activities: no permission to start"
     },
     "stage": {

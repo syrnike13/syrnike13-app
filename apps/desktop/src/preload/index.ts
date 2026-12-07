@@ -445,6 +445,18 @@ const syrnikeDesktop: SyrnikeDesktopApi = {
     updateSlot(update: AudioEffectSlotUpdate) {
       return invokeDecoded(IPC.audioEffectsUpdateSlot, Schema.Void, update)
     },
+    setBypassed(bypassed: boolean) {
+      return invokeDecoded(IPC.audioEffectsSetBypassed, AudioEffectsStateSchema, bypassed)
+    },
+    savePreset(name: string) {
+      return invokeDecoded(IPC.audioEffectsSavePreset, AudioEffectsStateSchema, name)
+    },
+    applyPreset(presetId: string) {
+      return invokeDecoded(IPC.audioEffectsApplyPreset, AudioEffectsStateSchema, presetId)
+    },
+    deletePreset(presetId: string) {
+      return invokeDecoded(IPC.audioEffectsDeletePreset, AudioEffectsStateSchema, presetId)
+    },
     openEditor(slotId: string) {
       return invokeDecoded(IPC.audioEffectsOpenEditor, Schema.Boolean, slotId)
     },
@@ -466,6 +478,19 @@ const syrnikeDesktop: SyrnikeDesktopApi = {
     },
     scanPlugins() {
       return invokeDecoded(IPC.audioPluginsScan, AudioPluginCatalogSchema)
+    },
+    addScanDirectory() {
+      return invokeDecoded(
+        IPC.audioPluginsAddScanDir,
+        Schema.Union([AudioPluginCatalogSchema, Schema.Null]),
+      )
+    },
+    removeScanDirectory(dirPath: string) {
+      return invokeDecoded(
+        IPC.audioPluginsRemoveScanDir,
+        AudioPluginCatalogSchema,
+        dirPath,
+      )
     },
     onCatalogChange(handler: (catalog: AudioPluginCatalog) => void) {
       const isCatalog = Schema.is(AudioPluginCatalogSchema)

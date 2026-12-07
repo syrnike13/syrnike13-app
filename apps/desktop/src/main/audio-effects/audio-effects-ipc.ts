@@ -1,14 +1,17 @@
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 
-import { app, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { app, dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import {
   AudioEffectChainSchema,
+  AudioEffectPresetNameSchema,
+  AudioEffectScanDirSchema,
   AudioEffectSlotUpdateSchema,
   IPC,
 } from '@syrnike13/platform'
 import { Schema } from 'effect'
 
+import { subscribeHotkeyActivations } from '../hotkeys'
 import { decodeIpcInput } from '../ipc-schema'
 import { resolveMediaUtilityPaths } from '../media-runtime/media-utility-adapter'
 import { AudioEffectsService } from './audio-effects-service'
@@ -57,7 +60,15 @@ export function registerAudioEffectsIpc(getWindow: () => BrowserWindow | null) {
     for (const listener of busListeners) listener(next)
   })
   void current.load().catch(error => console.error('[audio-effects] failed to load the effect chain', error))
-  app.once('will-quit', () => { void current.dispose() })
+  const offHotkey = subscribeHotkeyActivations(event => {
+    if (event.action === 'toggle-audio-effects' && event.phase === 'pressed') {
+      current.toggleBypassed()
+    }
+  })
+  app.once('will-quit', () => {
+    offHotkey()
+    void current.dispose()
+  })
 
   const trusted = (event: IpcMainInvokeEvent) => {
     const window = getWindow()
@@ -78,6 +89,22 @@ export function registerAudioEffectsIpc(getWindow: () => BrowserWindow | null) {
     trusted(event)
     current.updateSlot(decodeIpcInput(IPC.audioEffectsUpdateSlot, 'update', AudioEffectSlotUpdateSchema, input))
   })
+  ipcMain.handle(IPC.audioEffectsSetBypassed, (event, input: unknown) => {
+    trusted(event)
+    return current.setBypassed(decodeIpcInput(IPC.audioEffectsSetBypassed, 'bypassed', Schema.Boolean, input))
+  })
+  ipcMain.handle(IPC.audioEffectsSavePreset, (event, input: unknown) => {
+    trusted(event)
+    return current.savePreset(decodeIpcInput(IPC.audioEffectsSavePreset, 'name', AudioEffectPresetNameSchema, input))
+  })
+  ipcMain.handle(IPC.audioEffectsApplyPreset, (event, input: unknown) => {
+    trusted(event)
+    return current.applyPreset(decodeIpcInput(IPC.audioEffectsApplyPreset, 'presetId', SlotIdInputSchema, input))
+  })
+  ipcMain.handle(IPC.audioEffectsDeletePreset, (event, input: unknown) => {
+    trusted(event)
+    return current.deletePreset(decodeIpcInput(IPC.audioEffectsDeletePreset, 'presetId', SlotIdInputSchema, input))
+  })
   ipcMain.handle(IPC.audioEffectsOpenEditor, (event, input: unknown) => {
     trusted(event)
     return current.openEditor(decodeIpcInput(IPC.audioEffectsOpenEditor, 'slotId', SlotIdInputSchema, input))
@@ -93,5 +120,23 @@ export function registerAudioEffectsIpc(getWindow: () => BrowserWindow | null) {
   ipcMain.handle(IPC.audioPluginsScan, event => {
     trusted(event)
     return current.scanPlugins()
+  })
+  ipcMain.handle(IPC.audioPluginsAddScanDir, async event => {
+    trusted(event)
+    const owner = getWindow()
+    const options: Electron.OpenDialogOptions = {
+      properties: ['openDirectory'],
+    }
+    const result = owner && !owner.isDestroyed()
+      ? await dialog.showOpenDialog(owner, options)
+      : await dialog.showOpenDialog(options)
+    if (result.canceled || result.filePaths.length === 0) return null
+    return current.addScanDirectory(result.filePaths[0]!)
+  })
+  ipcMain.handle(IPC.audioPluginsRemoveScanDir, (event, input: unknown) => {
+    trusted(event)
+    return current.removeScanDirectory(
+      decodeIpcInput(IPC.audioPluginsRemoveScanDir, 'dirPath', AudioEffectScanDirSchema, input),
+    )
   })
 }

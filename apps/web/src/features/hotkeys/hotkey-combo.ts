@@ -60,6 +60,10 @@ export const HOTKEY_ACTIONS: HotkeyActionDefinition[] = [
     id: 'toggle-vad',
     available: true,
   },
+  {
+    id: 'toggle-audio-effects',
+    available: true,
+  },
 ]
 
 const CODE_LABELS: Record<string, string> = {

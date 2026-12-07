@@ -18,6 +18,7 @@ export const REGISTERABLE_ACTIONS = new Set<HotkeyAction>([
   'push-to-talk',
   'push-to-mute',
   'toggle-vad',
+  'toggle-audio-effects',
 ])
 
 type ActiveCombo = {

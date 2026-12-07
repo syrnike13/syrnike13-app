@@ -3,6 +3,8 @@ import { Schema } from 'effect'
 /** Microphone effect chain of the Windows desktop app (plugin host process). */
 
 export const AUDIO_EFFECTS_MAX_SLOTS = 16
+export const AUDIO_EFFECTS_MAX_PRESETS = 24
+export const AUDIO_EFFECTS_MAX_SCAN_DIRS = 16
 
 export type AudioEffectParameterDefinition = {
   id: string
@@ -115,10 +117,31 @@ export type AudioEffectSlotStatus = typeof AudioEffectSlotStatusSchema.Type
 export const AudioEffectsHostStatusSchema = Schema.Literals(['idle', 'starting', 'running', 'failed'])
 export type AudioEffectsHostStatus = typeof AudioEffectsHostStatusSchema.Type
 
+export const AudioEffectPresetSummarySchema = Schema.Struct({
+  id: SlotIdSchema,
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+  slotCount: Schema.Finite,
+})
+export type AudioEffectPresetSummary = typeof AudioEffectPresetSummarySchema.Type
+
+export const AudioEffectPresetNameSchema = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(80),
+)
+
+export const AudioEffectScanDirSchema = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(1024),
+)
+
 export const AudioEffectsStateSchema = Schema.Struct({
   host: AudioEffectsHostStatusSchema,
   slots: AudioEffectChainSchema,
   statuses: Schema.Array(AudioEffectSlotStatusSchema),
+  /** Hard bypass: leaves the host warm while voice goes 100% dry. */
+  bypassed: Schema.Boolean,
+  presets: Schema.Array(AudioEffectPresetSummarySchema),
+  activePresetId: Schema.Union([Schema.String, Schema.Null]),
 })
 export type AudioEffectsState = typeof AudioEffectsStateSchema.Type
 
@@ -151,5 +174,7 @@ export const AudioPluginCatalogSchema = Schema.Struct({
   scanning: Schema.Boolean,
   plugins: Schema.Array(AudioPluginInfoSchema),
   failures: Schema.Array(Schema.Struct({ path: Schema.String, error: Schema.String })),
+  scanDirs: Schema.Array(Schema.String),
+  defaultScanDirs: Schema.Array(Schema.String),
 })
 export type AudioPluginCatalog = typeof AudioPluginCatalogSchema.Type
