@@ -75,8 +75,25 @@ bool setCodecBool(IMFTransform* transform, const GUID& key, bool value) {
   return codec->SetValue(&key, &setting) == S_OK;
 }
 
+std::uint32_t vbvBufferBytes(std::uint32_t bitrate) noexcept {
+  // 0.5 s VBV window (bitrate / 8 * 0.5) bounds keyframe and motion bursts so
+  // CBR cannot flood the WebRTC pacer or VPN tunnel with 2-3x spikes.
+  return (std::max)(bitrate / 16U, 65'536U);
+}
+
+void applyVbvLimits(ICodecAPI* codec, std::uint32_t bitrate) noexcept {
+  if (!codec) return;
+  VARIANT value{};
+  value.vt = VT_UI4;
+  value.ulVal = bitrate;
+  (void)codec->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &value);
+  value.ulVal = vbvBufferBytes(bitrate);
+  (void)codec->SetValue(&CODECAPI_AVEncCommonBufferSize, &value);
+}
+
 HRESULT setVideoType(IMFTransform* transform, const ScreenVideoProfile& profile,
-                     bool output) {
+                     bool output,
+                     eAVEncH264VProfile h264_profile = eAVEncH264VProfile_Main) {
   ComPtr<IMFMediaType> type;
   HRESULT result = MFCreateMediaType(&type);
   if (SUCCEEDED(result))
@@ -107,8 +124,7 @@ HRESULT setVideoType(IMFTransform* transform, const ScreenVideoProfile& profile,
   if (SUCCEEDED(result) && output)
     result = type->SetUINT32(MF_MT_AVG_BITRATE, profile.bitrate);
   if (SUCCEEDED(result) && output)
-    result = type->SetUINT32(MF_MT_MPEG2_PROFILE,
-                             eAVEncH264VProfile_ConstrainedBase);
+    result = type->SetUINT32(MF_MT_MPEG2_PROFILE, h264_profile);
   if (SUCCEEDED(result))
     result = output ? transform->SetOutputType(0, type.Get(), 0)
                     : transform->SetInputType(0, type.Get(), 0);
@@ -296,18 +312,36 @@ bool initializeTransform(
                                   CODECAPI_AVEncCommonMeanBitRate,
                                   state->profile.bitrate);
     if (configured) {
+      ComPtr<ICodecAPI> codec;
+      if (SUCCEEDED(transform.As(&codec)))
+        applyVbvLimits(codec.Get(), state->profile.bitrate);
       (void)setCodecU32(transform.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-      // Vendor defaults emit an IDR every second. A 1080p IDR is ~100 KB and
-      // stalls every viewer while it is paced out. Receivers and the SFU ask
-      // for keyframes they need (PLI); the periodic one is only a safety net.
+      // Vendor defaults emit an IDR every second, which stalls viewers, while a
+      // 60 s GOP leaves packet-loss artifacts lingering if a PLI is dropped.
+      // 10 s keeps periodic overhead low while guaranteeing bounded recovery.
       (void)setCodecU32(transform.Get(), CODECAPI_AVEncMPVGOPSize,
-                        state->profile.frames_per_second * 60);
+                        state->profile.frames_per_second * 10);
     }
     // Configure rate control before committing media types: hardware transforms
     // may freeze the rate-control mode when their input type is installed.
-    if (configured)
-      configured = SUCCEEDED(setVideoType(transform.Get(), state->profile, true)) &&
-                   SUCCEEDED(setVideoType(transform.Get(), state->profile, false));
+    // Prefer Main profile + CABAC (no B-frames) for ~15-25% higher quality
+    // per bit and much lower minimum bitrate on 1080p60 (never filtered by
+    // LiveKit's High-profile guard); fall back to Constrained Baseline if a
+    // driver rejects Main.
+    if (configured) {
+      const bool main_ok =
+          SUCCEEDED(setVideoType(transform.Get(), state->profile, true,
+                                 eAVEncH264VProfile_Main)) &&
+          SUCCEEDED(setVideoType(transform.Get(), state->profile, false));
+      if (main_ok) {
+        (void)setCodecBool(transform.Get(), CODECAPI_AVEncH264CABACEnable, true);
+      } else {
+        configured =
+            SUCCEEDED(setVideoType(transform.Get(), state->profile, true,
+                                   eAVEncH264VProfile_ConstrainedBase)) &&
+            SUCCEEDED(setVideoType(transform.Get(), state->profile, false));
+      }
+    }
     if (configured)
       configured = SUCCEEDED(transform->GetOutputStreamInfo(0, &output_info));
     if (configured &&
@@ -618,6 +652,7 @@ void encoderWorker(
           result = WINDOWS_MEDIA_TEST_SET_BITRATE(codec.Get(), &value);
 #else
           result = codec->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &value);
+          if (result == S_OK) applyVbvLimits(codec.Get(), bitrate->requested_bitrate);
 #endif
         }
         // Exact S_OK is the application result. S_FALSE means read-only, not
@@ -692,9 +727,11 @@ void encoderWorker(
       }
       if (request_keyframe &&
           !setCodecU32(transform.Get(), CODECAPI_AVEncVideoForceKeyFrame, 0)) {
-        fail(state, "screen_hardware_h264_keyframe_reset_failed",
-             "Hardware encoder did not clear the consumed keyframe command", "encoder_control");
-        break;
+        if (FAILED(state->device_owner->removedReason())) {
+          fail(state, "screen_hardware_h264_keyframe_reset_failed",
+               "Hardware encoder did not clear the consumed keyframe command", "encoder_control");
+          break;
+        }
       }
     }
     if (request_stop && !draining) {

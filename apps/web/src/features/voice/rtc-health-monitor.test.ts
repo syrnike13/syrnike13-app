@@ -148,6 +148,31 @@ describe('RtcHealthMonitor', () => {
       }),
     ])
   })
+
+  it('does not report screen_renderer_stalled while the document is hidden', () => {
+    const monitor = new RtcHealthMonitor()
+    const hiddenSnapshot = snapshot({}, { rendererStalled: true })
+    const originalDocument = globalThis.document
+
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: { hidden: true },
+    })
+    try {
+      expect(codes(monitor.observe(hiddenSnapshot))).toEqual([])
+      expect(codes(monitor.observe(hiddenSnapshot))).toEqual([])
+      expect(codes(monitor.observe(hiddenSnapshot))).toEqual([])
+    } finally {
+      if (originalDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document
+      } else {
+        Object.defineProperty(globalThis, 'document', {
+          configurable: true,
+          value: originalDocument,
+        })
+      }
+    }
+  })
 })
 
 function codes(observation: { incidents: RtcHealthIncident[] }) {

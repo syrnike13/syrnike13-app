@@ -211,7 +211,7 @@ void keyframeStallRecoversInPlace() {
       std::this_thread::sleep_for(16ms);
     }
   });
-  const auto deadline = std::chrono::steady_clock::now() + 30s;
+  const auto deadline = std::chrono::steady_clock::now() + 45s;
   const auto wait = [&](auto predicate, const char* message) {
     while (!predicate()) {
       require(std::chrono::steady_clock::now() < deadline, message);
@@ -256,7 +256,33 @@ void admissionFollowsFrameRate() {
             "capture admission did not follow the admitted frame rate");
   }
 }
+void networkShortageScalesResolutionInPlace() {
+  const auto device = capture::processD3d11Device(false);
+  auto frames = std::make_shared<ScreenFramePipeline>();
+  auto adapter = std::make_shared<Adapter>();
+  std::atomic<unsigned> creations{0};
+  ProductionScreenPipeline pipeline(device, frames, kScreenProfile1080p60,
+      [&](std::function<void()>) { ++creations; return adapter; });
+  require(pipeline.enableAdaptiveQuality(1U << 4, 4), "exact preset admission failed");
+  require(pipeline.start("resolution-scale-test", 5s).ok, "initial start failed");
+  until([&] { return adapter->publishReady(); }); adapter->complete();
+  until([&] { return pipeline.state() == ProductionScreenPipelineState::running; });
+  require(pipeline.stats().output_width == 1920 && pipeline.stats().output_height == 1080 &&
+          pipeline.stats().resolution_scale_step == 0, "did not start at full 1080p");
+  // Sustained 2 Mbit/s link -> 1.7 Mbit/s budget (< 2.5 Mbit/s) steps 1080p60
+  // down to 720p60 in place without unpublishing or changing generation.
+  adapter->bandwidth = 2'000'000;
+  until([&] { return pipeline.stats().resolution_scale_step == 1; });
+  const auto scaled = pipeline.stats();
+  require(scaled.output_width == 1280 && scaled.output_height == 720 &&
+          scaled.output_resizes >= 1 && scaled.profile_generation == 1 &&
+          scaled.profile_changes == 0 && creations == 1 && scaled.quality_warning,
+          "in-place resolution downscale did not keep the publication");
+  { std::scoped_lock lock(adapter->mutex); require(!adapter->unpublish_seen, "scale unpublished"); }
+  until([&] { return pipeline.stats().bitrate.applied_bitrate == 1'700'000; });
+  require(pipeline.stop(std::chrono::steady_clock::now() + 5s).ok, "scale stop failed");
+}
 int main() {
-  try { admissionFollowsFrameRate(); supersededSettingAndDrain(); automaticControlKeepsGeneration(); keyframeStallRecoversInPlace(); std::cout << "Fixed-preset sender control and explicit setting fences passed\n"; }
+  try { admissionFollowsFrameRate(); supersededSettingAndDrain(); automaticControlKeepsGeneration(); networkShortageScalesResolutionInPlace(); keyframeStallRecoversInPlace(); std::cout << "Fixed-preset sender control and explicit setting fences passed\n"; }
   catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

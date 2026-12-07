@@ -76,7 +76,8 @@ bool setCodecU32(IMFTransform* transform, const GUID& key,
 }
 
 HRESULT setOutputType(IMFTransform* transform,
-                      const ScreenVideoProfile& profile) {
+                      const ScreenVideoProfile& profile,
+                      eAVEncH264VProfile h264_profile) {
   ComPtr<IMFMediaType> output;
   HRESULT result = MFCreateMediaType(&output);
   if (SUCCEEDED(result))
@@ -94,8 +95,7 @@ HRESULT setOutputType(IMFTransform* transform,
   if (SUCCEEDED(result))
     result = output->SetUINT32(MF_MT_AVG_BITRATE, profile.bitrate);
   if (SUCCEEDED(result))
-    result = output->SetUINT32(MF_MT_MPEG2_PROFILE,
-                               eAVEncH264VProfile_ConstrainedBase);
+    result = output->SetUINT32(MF_MT_MPEG2_PROFILE, h264_profile);
   if (SUCCEEDED(result))
     result = output->SetUINT32(MF_MT_INTERLACE_MODE,
                                MFVideoInterlace_Progressive);
@@ -191,7 +191,10 @@ bool configureActivation(
              SUCCEEDED(transform->ProcessMessage(
                  MFT_MESSAGE_SET_D3D_MANAGER,
                  reinterpret_cast<ULONG_PTR>(manager.Get())));
-  if (usable) usable = SUCCEEDED(setOutputType(transform.Get(), profile));
+  if (usable) {
+    usable = SUCCEEDED(setOutputType(transform.Get(), profile, eAVEncH264VProfile_Main)) ||
+             SUCCEEDED(setOutputType(transform.Get(), profile, eAVEncH264VProfile_ConstrainedBase));
+  }
   if (usable) usable = SUCCEEDED(setInputType(transform.Get(), profile));
   if (usable)
     usable = setCodecU32(transform.Get(), CODECAPI_AVLowLatencyMode, TRUE) &&

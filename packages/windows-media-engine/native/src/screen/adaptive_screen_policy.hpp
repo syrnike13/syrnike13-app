@@ -7,12 +7,28 @@
 
 namespace syrnike::windows_media::screen {
 
-// Exact user presets; automatic control only changes bitrate within the range.
+// Exact user presets; automatic control adjusts bitrate and, under sustained
+// bandwidth shortage, steps resolution down (and back up) within the preset.
 struct AdaptiveScreenProfile {
   const char* name;
   std::uint32_t width, height, fps, target_bitrate, max_bitrate;
   std::uint32_t frame_age_budget_ms;
   std::uint32_t min_bitrate;
+};
+struct AdaptiveResolutionTier {
+  std::uint32_t width;
+  std::uint32_t height;
+  std::uint32_t min_bitrate;
+  // Cap for this resolution step (strictly above up_above_bitrate so WebRTC
+  // BWE can still probe past the scale-up threshold without flooding a lower
+  // resolution with full 1080p bitrate).
+  std::uint32_t max_bitrate;
+  // Network budget below which the stream steps down after sustained shortage
+  // (0 = already at the lowest tier for this preset).
+  std::uint32_t down_below_bitrate;
+  // Network budget at or above which the stream steps back up after sustained
+  // headroom (0 = already at the preset's full resolution).
+  std::uint32_t up_above_bitrate;
 };
 inline constexpr std::array<AdaptiveScreenProfile, 5> kAdaptiveScreenProfiles{{
     {"540p30", 960, 540, 30, 625'000, 625'000, 150, 250'000},
@@ -62,6 +78,11 @@ struct AdaptivePolicyState {
   std::optional<std::uint32_t> local_ceiling;
   AdaptiveReason local_reason = AdaptiveReason::healthy;
   std::optional<std::uint64_t> last_change_ms;
+  // Automatic resolution step below the user preset (0 = full preset,
+  // 1 = one step down e.g. 720p, 2 = two steps down e.g. 540p).
+  std::uint8_t resolution_scale_step = 0;
+  std::optional<std::uint64_t> resolution_down_since_ms;
+  std::optional<std::uint64_t> resolution_up_since_ms;
   bool warning = false;
 };
 struct AdaptiveDecision {
@@ -73,6 +94,8 @@ struct AdaptiveDecision {
   // Capture admission rate to pair with the command. Without live encoder
   // control it may change on its own while action stays keep.
   std::uint32_t frame_rate = 0;
+  // Resolution step below the user preset (0 = full preset).
+  std::uint8_t resolution_scale_step = 0;
   // Bitrate the network allows now, before local pressure; 0 when unknown.
   std::uint32_t network_target = 0;
   // Local (GPU, encoder, frame age) load of this sample, independent of the
@@ -94,9 +117,15 @@ inline constexpr std::uint32_t kAdaptiveLinkPermille = 850;
 // the encoder below it avoids an initial pacer queue and capture drops.
 inline constexpr std::uint32_t kAdaptiveStartPermille = 600;
 inline constexpr std::uint64_t kAdaptiveDecreaseIntervalMs = 500;
-inline constexpr std::uint64_t kAdaptiveIncreaseIntervalMs = 1000;
+inline constexpr std::uint64_t kAdaptiveIncreaseIntervalMs = 2000;
 inline constexpr std::uint64_t kAdaptiveLocalRecoveryMs = 20'000;
+inline constexpr std::uint64_t kAdaptiveResolutionDownMs = 3'000;
+inline constexpr std::uint64_t kAdaptiveResolutionUpMs = 5'000;
 
+[[nodiscard]] std::uint8_t adaptiveMaxResolutionScaleStep(
+    const AdaptiveScreenProfile& preset) noexcept;
+[[nodiscard]] AdaptiveResolutionTier adaptiveResolutionTier(
+    const AdaptiveScreenProfile& preset, std::uint8_t scale_step) noexcept;
 [[nodiscard]] std::uint32_t adaptiveStartBitrate(const AdaptiveScreenProfile& preset) noexcept;
 // Lowest admitted frame rate under a budget below the preset floor: 30, so a
 // 30 fps preset never loses frames; below it only per-frame quality drops.

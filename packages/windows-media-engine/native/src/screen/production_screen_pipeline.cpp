@@ -384,7 +384,7 @@ void ProductionScreenPipeline::run() noexcept {
 void ProductionScreenPipeline::followSourceSize(std::uint32_t width, std::uint32_t height) {
   source_width_ = width;
   source_height_ = height;
-  auto wanted = fitScreenOutput(profile_, width, height);
+  auto wanted = fitScreenOutput(effectiveBox(network_scale_step_), width, height);
   // A resize keeps the frame rate the load governor chose.
   wanted.frames_per_second = output_.frames_per_second;
   if (wanted.width == output_.width && wanted.height == output_.height) {
@@ -439,21 +439,26 @@ bool ProductionScreenPipeline::replaceEncoder(ScreenVideoProfile output) {
     throw std::runtime_error("Screen encoder did not drain before a resize");
   while (auto unsubmitted = encoder_->takeEncoded()) unsubmitted->release();
   std::shared_ptr<HardwareH264Encoder> old_encoder;
+  std::uint32_t target_bitrate = 0;
   {
     std::scoped_lock lock(mutex_);
     old_encoder = std::exchange(encoder_, std::move(encoder));
     converter_ = std::move(converter);
     output_ = output;
+    target_bitrate = stats_.target_bitrate;
+    stats_.bitrate = encoder_->bitrateUpdate();
     stats_.memory.conversion_texture_bytes = converter_->stats().texture_bytes;
     keyframes_.begin(stats_.profile_generation);
     encoded_continuity_ = {};
     cadence_.reset();
   }
   previous_policy_stats_.reset();
-  // The new encoder starts at the preset bitrate; keep the adapted one.
+  // The new encoder starts at the preset bitrate (so its ceiling remains the
+  // preset maximum for later recovery); immediately command the adapted one
+  // before the first input frame is submitted so the opening keyframe fits.
   bitrate_completed_ = bitrate_command_;
-  if (stats_.target_bitrate && stats_.target_bitrate != profile_.bitrate &&
-      encoder_->requestBitrate(bitrate_command_ + 1, stats_.target_bitrate))
+  if (target_bitrate && target_bitrate != profile_.bitrate &&
+      encoder_->requestBitrate(bitrate_command_ + 1, target_bitrate))
     ++bitrate_command_;
   // A frame rate waiting for the old encoder's confirmation now pairs with the
   // command re-issued to the new one, or applies with its preset bitrate.
@@ -628,6 +633,8 @@ ProductionScreenPipelineState ProductionScreenPipeline::state() const noexcept {
 ProductionScreenPipelineStats ProductionScreenPipeline::stats() const noexcept {
   std::scoped_lock lock(mutex_);
   auto result = stats_;
+  result.output_width = output_.width;
+  result.output_height = output_.height;
   result.network = adapter_ ? adapter_->networkObservation() : OutgoingNetworkObservation{};
   result.preview = LocalScreenPreview::processPreview().stats();
   result.capture = capture_pipeline_->stats();

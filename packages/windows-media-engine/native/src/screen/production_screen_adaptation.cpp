@@ -80,7 +80,7 @@ void ProductionScreenPipeline::runAdaptiveControl() {
     // Sustained load, not a broken device: starting the share again can work.
     failure_ = ScreenPublicationFailure{
         "screen_keyframe_progress_deadline",
-        "Three bounded keyframe requests produced no confirmed publication progress",
+        "Bounded keyframe requests produced no confirmed publication progress",
         "screen_keyframe", true};
     state_ = ProductionScreenPipelineState::failed;
     stop_requested_ = true;
@@ -185,11 +185,13 @@ void ProductionScreenPipeline::runAdaptiveControl() {
   policy_state_ = decision.next;
   applyLoadLevel(load_governor_.observe(now, decision.local_measured,
       decision.local_pressure != AdaptiveReason::healthy, profile_.frames_per_second >= 60));
+  applyResolutionScale(decision.resolution_scale_step);
   {
     std::scoped_lock lock(mutex_);
     stats_.decision_reason = decision.reason;
     stats_.network_target_bitrate = decision.network_target;
     stats_.local_ceiling_bitrate = decision.next.local_ceiling.value_or(0);
+    stats_.resolution_scale_step = network_scale_step_;
     // Re-read revision before applying a decision from the immutable sample.
     if (revision != stats_.desired_revision || stop_requested_) return;
     stats_.quality_warning = decision.next.warning || !update.available ||
@@ -252,6 +254,37 @@ void ProductionScreenPipeline::applyLoadLevel(ScreenLoadLevel level) {
   if (scheduling_boost_) stats_.scheduling = scheduling_boost_->stats();
 }
 
+ScreenVideoProfile ProductionScreenPipeline::effectiveBox(std::uint8_t step) const noexcept {
+  auto box = profile_;
+  if (stats_.adaptive_enabled && step > 0 &&
+      stats_.current_profile < kAdaptiveScreenProfiles.size()) {
+    const auto tier = adaptiveResolutionTier(
+        kAdaptiveScreenProfiles[stats_.current_profile], step);
+    box.width = (std::min)(box.width, tier.width);
+    box.height = (std::min)(box.height, tier.height);
+  }
+  return box;
+}
+
+void ProductionScreenPipeline::applyResolutionScale(std::uint8_t step) {
+  if (step == network_scale_step_) return;
+  auto wanted = fitScreenOutput(effectiveBox(step), source_width_, source_height_);
+  wanted.frames_per_second = output_.frames_per_second;
+  if (wanted.width == output_.width && wanted.height == output_.height) {
+    network_scale_step_ = step;
+    pending_output_.reset();
+    return;
+  }
+  try {
+    if (resizeOutput(wanted)) {
+      network_scale_step_ = step;
+      pending_output_.reset();
+    }
+  } catch (const EncoderReplacementRefused&) {
+    if (deviceLost()) throw;
+  }
+}
+
 void ProductionScreenPipeline::reconfigure(std::size_t target, std::uint64_t revision) {
   {
     std::scoped_lock lock(mutex_);
@@ -260,6 +293,8 @@ void ProductionScreenPipeline::reconfigure(std::size_t target, std::uint64_t rev
     state_ = ProductionScreenPipelineState::starting;
     ++stats_.profile_changes;
     policy_state_ = {};
+    network_scale_step_ = 0;
+    stats_.resolution_scale_step = 0;
     profile_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds{10};
   }
   const auto deadline = profile_deadline_;
