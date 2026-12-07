@@ -37,13 +37,14 @@ struct Trace {
     state = decision.next;
     if (decision.action == AdaptiveAction::update_bitrate) {
       const auto& preset = kAdaptiveScreenProfiles[sample.selected_preset];
-      require(decision.target_bitrate >= preset.min_bitrate / 8 / 25'000 * 25'000 &&
-              decision.target_bitrate <= preset.max_bitrate, "bitrate escaped preset bounds");
+      const auto tier = adaptiveResolutionTier(preset, decision.resolution_scale_step);
+      require(decision.target_bitrate >= tier.min_bitrate / 8 / 25'000 * 25'000 &&
+              decision.target_bitrate <= tier.max_bitrate, "bitrate escaped tier bounds");
       require(decision.frame_rate >= adaptiveMinimumFrameRate(preset) &&
               decision.frame_rate <= preset.fps, "frame rate escaped preset bounds");
       // Below the floor, the stream still fits what the network allows.
-      if (decision.target_bitrate < preset.min_bitrate &&
-          decision.target_bitrate > preset.min_bitrate / 8 / 25'000 * 25'000)
+      if (decision.target_bitrate < tier.min_bitrate &&
+          decision.target_bitrate > tier.min_bitrate / 8 / 25'000 * 25'000)
         require(static_cast<std::uint64_t>(decision.target_bitrate) * decision.frame_rate /
                     preset.fps <= decision.network_target, "stream exceeded the budget");
       changes.push_back({sample.now_ms, decision.target_bitrate, decision.reason,
@@ -78,43 +79,55 @@ void golden() {
   // audio takes its share, so the video budget stays just below 8 Mbit/s.
   start.sample.available_outgoing_bitrate = 8'120'000;
   start.sample.sender_bitrate_allocation = 7'940'000;
-  start.ticks(3);
-  require(start.changes == std::vector<Change>{{1000, 6'100'000, AdaptiveReason::healthy},
-      {2000, 6'700'000, AdaptiveReason::healthy}, {3000, 8'000'000, AdaptiveReason::healthy}},
+  start.ticks(4);
+  require(start.changes == std::vector<Change>{{2000, 6'700'000, AdaptiveReason::healthy},
+      {4000, 8'000'000, AdaptiveReason::healthy}},
       "startup did not follow the sender budget to the full preset");
   require(!start.state.warning, "following the network raised a quality warning");
 
-  // Just below the full-budget threshold the overshoot margin applies again.
+  // Just below the full-budget threshold the 10% deadband absorbs the small
+  // 97%->95% step so audio fluctuations cannot oscillate bitrate updates; a
+  // real >10% budget drop still applies the 95% overshoot margin immediately.
   Trace margin;
   margin.sample.sender_bitrate_allocation = 7'750'000;
   margin.ticks(1);
-  require(margin.changes == std::vector<Change>{{0, 7'350'000, AdaptiveReason::network}},
+  require(margin.changes.empty(), "minor jitter across 97% threshold caused a bitrate update");
+  margin.sample.sender_bitrate_allocation = 7'500'000;
+  margin.ticks(1);
+  require(margin.changes == std::vector<Change>{{500, 7'125'000, AdaptiveReason::network}},
           "a constrained budget near the maximum lost its margin");
 
   // The encoder follows a falling budget within one sample and a rising one
-  // after a second; it never waits for a long healthy interval.
+  // after the increase cooldown; it never waits for a long healthy interval.
   Trace follow;
   follow.sample.sender_bitrate_allocation = 3'000'000;
   follow.ticks(1);
   follow.sample.sender_bitrate_allocation = 6'000'000;
-  follow.ticks(3);
+  follow.ticks(4);
   follow.sample.sender_bitrate_allocation = 1'000'000;
   follow.ticks(2);
   require(follow.changes == std::vector<Change>{{0, 2'850'000, AdaptiveReason::network},
-      {1000, 5'700'000, AdaptiveReason::healthy}, {2000, 1'000'000, AdaptiveReason::network}},
+      {2000, 5'700'000, AdaptiveReason::healthy}, {2500, 1'000'000, AdaptiveReason::network}},
       "sender budget golden differs");
   require(follow.sample.frame_rate == 57, "a budget below half the floor kept every frame");
   require(follow.state.warning, "a budget below the preset floor must warn");
 
-  // Before the first budget only the uncapped link estimate is known.
+  // Before the first budget only the uncapped link estimate is known. After
+  // sustained shortage it scales resolution down (restoring 60 fps at 720p),
+  // and recovers bitrate + resolution when the link returns.
   Trace link;
   link.sample.available_outgoing_bitrate = 1'000'000;
   link.ticks(10);
+  require(link.state.resolution_scale_step == 1 && link.sample.frame_rate == 60,
+          "sustained shortage did not step down to 720p60");
   link.sample.available_outgoing_bitrate = 20'000'000;
-  link.ticks(3);
+  link.ticks(12);
   require(link.changes == std::vector<Change>{{0, 1'000'000, AdaptiveReason::network},
-      {5000, 8'000'000, AdaptiveReason::healthy}}, "link fallback golden differs");
-  require(link.sample.frame_rate == 60, "recovered budget did not restore the frame rate");
+      {3000, 850'000, AdaptiveReason::healthy}, {5000, 4'500'000, AdaptiveReason::healthy},
+      {10000, 8'000'000, AdaptiveReason::healthy}},
+      "link fallback golden differs");
+  require(link.sample.frame_rate == 60 && link.state.resolution_scale_step == 0,
+          "recovered budget did not restore full frame rate and resolution");
   require(link.sample.selected_preset == 4, "automatic control changed user intent");
 
   for (const auto reason : {AdaptiveReason::encoder, AdaptiveReason::gpu,
@@ -166,7 +179,7 @@ void belowFloor() {
   require(t.sample.frame_rate == 30 && t.sample.applied_bitrate == 250'000,
           "a tiny budget went below 30 fps");
   t.sample.sender_bitrate_allocation = 8'000'000;
-  t.ticks(3);
+  t.ticks(5);
   require(t.sample.frame_rate == 60 && t.sample.applied_bitrate == 8'000'000,
           "a recovered budget did not restore the full preset");
   require(t.changes.size() == 4 && t.changes[2].reason == AdaptiveReason::network &&
@@ -199,7 +212,7 @@ void belowFloor() {
   // not with the per-frame-scaled command.
   Trace steady;
   steady.sample.sender_bitrate_allocation = 400'000;
-  steady.ticks(6);
+  steady.ticks(4);
   require(steady.changes.size() == 1 && steady.sample.frame_rate == 30, "below-floor setup");
   decision = steady.tick();
   require(decision.reason == AdaptiveReason::healthy, "a settled budget still reported network");
@@ -279,13 +292,16 @@ void boundaries() {
   for (std::size_t preset = 0; preset < kAdaptiveScreenProfiles.size(); ++preset) {
     Trace minimum;
     const auto& profile = kAdaptiveScreenProfiles[preset];
+    const auto max_step = adaptiveMaxResolutionScaleStep(profile);
+    const auto lowest_tier = adaptiveResolutionTier(profile, max_step);
     minimum.sample.selected_preset = preset;
     minimum.sample.applied_bitrate = profile.min_bitrate;
     minimum.sample.available_outgoing_bitrate = 1;
     minimum.ticks(2400);
-    require(minimum.changes.size() == 1 && minimum.state.warning &&
+    require(minimum.changes.size() <= static_cast<std::size_t>(max_step) + 1 &&
+            minimum.state.resolution_scale_step == max_step && minimum.state.warning &&
             minimum.sample.frame_rate == adaptiveMinimumFrameRate(profile) &&
-            minimum.sample.applied_bitrate <= profile.min_bitrate / 8,
+            minimum.sample.applied_bitrate <= lowest_tier.min_bitrate / 8,
             "minimum did not continue bounded");
   }
 }
@@ -396,7 +412,9 @@ void keyframes() {
           "static capture lost keyframe intent or consumed retry budget");
   require(c.poll(61000, 1) == KeyframeAction::request, "first bounded retry missing");
   require(c.poll(62000, 2) == KeyframeAction::request, "second bounded retry missing");
-  require(c.poll(63000, 3) == KeyframeAction::exhausted && c.pending() == 1,
+  require(c.poll(63000, 3) == KeyframeAction::request, "third bounded retry missing");
+  require(c.poll(64000, 4) == KeyframeAction::request, "fourth bounded retry missing");
+  require(c.poll(65000, 5) == KeyframeAction::exhausted && c.pending() == 1,
           "retry budget lost intent or loops forever");
 
   // Network backpressure leaves sparse input: each retry is due as soon as the
@@ -433,16 +451,97 @@ void localPressure() {
 }
 void encoderRecoveryBudget() {
   ScreenEncoderRecoveryBudget budget;
-  require(budget.available(1'000), "first in-place recovery refused");
-  budget.consume(1'000);
-  require(budget.available(2'000), "second in-place recovery refused");
-  budget.consume(2'000);
-  require(!budget.available(3'000), "in-place recoveries were unbounded");
+  for (std::size_t i = 0; i < kMaximumEncoderRecoveriesPerWindow; ++i) {
+    require(budget.available(1'000 + i * 1'000), "in-place recovery refused inside budget");
+    budget.consume(1'000 + i * 1'000);
+  }
+  require(!budget.available(10'000), "in-place recoveries were unbounded");
   require(!budget.available(60'999), "recovery window expired early");
   require(budget.available(61'000), "recovery window never expired");
   budget.consume(61'000);
   require(!budget.available(61'500), "newest recoveries were forgotten");
-  require(budget.available(122'000), "budget did not recover after a quiet minute");
+  require(budget.available(125'000), "budget did not recover after a quiet minute");
+}
+void noCliffOscillationAndResolutionScaling() {
+  // Audio stealing ~100-250 kbps pushes WebRTC's sender allocation back and
+  // forth across the 97% full-budget threshold. The 10% deadband must silence
+  // those oscillations completely across every preset.
+  for (std::size_t preset = 0; preset < kAdaptiveScreenProfiles.size(); ++preset) {
+    Trace cliff;
+    const auto& profile = kAdaptiveScreenProfiles[preset];
+    cliff.sample.selected_preset = preset;
+    cliff.sample.applied_bitrate = profile.max_bitrate;
+    const auto threshold = static_cast<std::uint64_t>(profile.max_bitrate) *
+                           kAdaptiveFullBudgetPermille / 1000;
+    const auto jitter = (std::max)(static_cast<std::uint64_t>(profile.max_bitrate) / 100,
+                                   std::uint64_t{5'000});
+    for (unsigned i = 0; i < 2400; ++i) {
+      cliff.sample.sender_bitrate_allocation = i % 2 ? threshold + jitter : threshold - jitter;
+      cliff.tick();
+    }
+    require(cliff.changes.empty(), "threshold jitter caused bitrate oscillation");
+  }
+
+  // Sustained low bandwidth steps 1080p60 -> 720p60 -> 540p60 with hysteresis
+  // and never flaps on short dips or inside the hysteresis band.
+  Trace scale;
+  // Brief 2.5s dip (< 3s) must not downscale.
+  scale.sample.sender_bitrate_allocation = 2'000'000;
+  scale.ticks(5);
+  require(scale.state.resolution_scale_step == 0, "brief dip scaled resolution down early");
+  scale.sample.sender_bitrate_allocation = 4'000'000;
+  scale.ticks(1);
+  // Sustained 3s dip below 2.5M steps 1080p60 -> 720p60.
+  scale.sample.sender_bitrate_allocation = 2'000'000;
+  scale.ticks(6);
+  require(scale.state.resolution_scale_step == 0, "scaled down before 3s elapsed");
+  scale.ticks(1);
+  require(scale.state.resolution_scale_step == 1 && scale.state.warning,
+          "sustained shortage did not step 1080p60 down to 720p60");
+  // Sustained 3s below 1.1M steps 720p60 -> 540p60.
+  scale.sample.sender_bitrate_allocation = 900'000;
+  scale.ticks(7);
+  require(scale.state.resolution_scale_step == 2,
+          "severe shortage did not step 720p60 down to 540p60");
+  // Inside hysteresis band (1.1M..1.6M): stays 540p60 for 30s, zero flapping.
+  scale.sample.sender_bitrate_allocation = 1'500'000;
+  scale.ticks(60);
+  require(scale.state.resolution_scale_step == 2, "flapped inside 540p->720p hysteresis band");
+  // Above 1.6M for 4.5s stays 540p60, then at 5s restores 720p60 (capped at 4.5M).
+  scale.sample.sender_bitrate_allocation = 2'000'000;
+  scale.ticks(10);
+  require(scale.state.resolution_scale_step == 2, "scaled up before 5s hold");
+  scale.ticks(1);
+  require(scale.state.resolution_scale_step == 1, "did not restore 720p60 after 5s headroom");
+  // Inside 720p->1080p hysteresis band (2.5M..3.5M): stays 720p60.
+  scale.sample.sender_bitrate_allocation = 3'200'000;
+  scale.ticks(40);
+  require(scale.state.resolution_scale_step == 1, "flapped inside 720p->1080p hysteresis band");
+  // Above 3.5M: caps bitrate at 720p60 tier ceiling (4.5M) during the 5s hold,
+  // then restores full 1080p60 and clears warning.
+  scale.sample.sender_bitrate_allocation = 8'000'000;
+  scale.ticks(5);
+  require(scale.state.resolution_scale_step == 1 && scale.sample.applied_bitrate == 4'500'000,
+          "720p60 tier did not cap bitrate before 1080p60 recovery");
+  scale.ticks(6);
+  require(scale.state.resolution_scale_step == 0 && !scale.state.warning &&
+          scale.sample.applied_bitrate == 8'000'000,
+          "did not restore 1080p60 and full bitrate after 5s headroom");
+
+  // Gradual GCC recovery (+7% budget step) must advance within the 2s increase
+  // cooldown rather than stalling behind a 10% deadband in ALR, while a -7%
+  // downward dip is still absorbed without thrashing.
+  Trace ramp;
+  ramp.sample.applied_bitrate = 2'000'000;
+  ramp.state = recordAdaptiveBitrateAttempt(ramp.state, 0);
+  ramp.sample.now_ms = 500;
+  ramp.sample.sender_bitrate_allocation = 1'950'000;  // 95% -> 1.85M (-7.5% dip)
+  ramp.ticks(4);
+  require(ramp.changes.empty(), "minor -7.5% dip thrashed bitrate downward");
+  ramp.sample.sender_bitrate_allocation = 2'260'000;  // 95% -> 2.125M (+6.25% ramp)
+  ramp.ticks(1);
+  require(ramp.changes.size() == 1 && ramp.sample.applied_bitrate == 2'125'000,
+          "gradual +6.25% GCC recovery stalled behind increase deadband");
 }
 void loadGovernor() {
   using L = ScreenLoadLevel;
@@ -517,6 +616,7 @@ int main() {
     require(!queue.observe("screen", 99, 20, 4060).delay_us, "Room reset retained packet history");
     golden(); belowFloor(); boundaries(); longTraces(); mailboxFences(); keyframes();
     localPressure(); loadGovernor(); encoderRecoveryBudget();
+    noCliffOscillationAndResolutionScaling();
     std::cout << "Fixed-preset bitrate golden traces and keyframe boundaries passed\n";
   } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

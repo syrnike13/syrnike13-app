@@ -27,7 +27,7 @@ class ScreenKeyframeControl final {
   // A retry must not invalidate the keyframe still answering an earlier
   // attempt: with sparse input that keyframe completes after the retry.
   struct Attempt { std::uint64_t watermark = 0, after_sequence = 0; };
-  static constexpr std::uint32_t kMaxAttempts = 3;
+  static constexpr std::uint32_t kMaxAttempts = 5;
   std::uint64_t generation_ = 0, requested_ = 0, acknowledged_ = 0;
   std::uint64_t issued_after_sequence_ = 0;
   std::array<Attempt, kMaxAttempts> issued_{};
@@ -39,7 +39,7 @@ class ScreenKeyframeControl final {
 // Exhausted keyframe retries first restart the encoder on the same
 // publication (viewers keep the track). Past this budget in-place restarts
 // are not helping: the share fails retryably and is published anew.
-inline constexpr std::size_t kMaximumEncoderRecoveriesPerWindow = 2;
+inline constexpr std::size_t kMaximumEncoderRecoveriesPerWindow = 4;
 inline constexpr std::uint64_t kEncoderRecoveryWindowMs = 60'000;
 
 class ScreenEncoderRecoveryBudget final {

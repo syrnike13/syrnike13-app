@@ -394,6 +394,9 @@ function healthContext(snapshot: RtcDebugSnapshot): RtcHealthIncidentContext {
 function isRendererStalled(
   screen: RtcDebugSnapshot['screenShares'][number],
 ) {
+  if (typeof document !== 'undefined' && document.hidden) {
+    return false
+  }
   if (
     (screen.rendererActiveConsumers ?? 0) <= 0 ||
     (screen.rendererFramesReceived ?? 0) <= 0

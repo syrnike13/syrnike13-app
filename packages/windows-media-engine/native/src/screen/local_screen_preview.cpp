@@ -163,7 +163,7 @@ void LocalScreenPreview::offer(const capture::D3d11FrameView& frame,
     ++stats_.pressure_drops; stats_.state = PreviewState::degraded; return;
   }
   if (!frame || frame.device_owner != device_ || metadata.width < 2 ||
-      metadata.height < 2 || metadata.width > 3840 || metadata.height > 2160) {
+      metadata.height < 2 || metadata.width > 7680 || metadata.height > 4320) {
     ++stats_.failures; stats_.state = PreviewState::degraded; return;
   }
   auto found = std::find_if(slots_.begin(), slots_.end(), [](const auto& slot) {
@@ -262,7 +262,7 @@ void LocalScreenPreview::pollLocked() {
     // commands. This call polls once and never waits for GPU completion.
     const auto result = device_->context()->GetData(slot.query.Get(), nullptr, 0, 0);
     const auto age = std::chrono::steady_clock::now() - slot.submitted;
-    if (result == S_FALSE && age < std::chrono::milliseconds(200)) continue;
+    if (result == S_FALSE && age < std::chrono::milliseconds(1000)) continue;
     const bool retired = slot.state == SlotState::retiring;
     if (result != S_OK) {
       stats_.last_gpu_result = static_cast<std::uint32_t>(result);

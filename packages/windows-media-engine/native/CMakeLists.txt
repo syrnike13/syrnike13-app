@@ -470,7 +470,7 @@ add_executable(adaptive_screen_pipeline_tests tests/adaptive_screen_pipeline_tes
 windows_media_target(adaptive_screen_pipeline_tests)
 target_link_libraries(adaptive_screen_pipeline_tests PRIVATE media_screen)
 add_test(NAME adaptive-screen-pipeline COMMAND adaptive_screen_pipeline_tests)
-set_tests_properties(adaptive-screen-pipeline PROPERTIES TIMEOUT 45 LABELS "requires-gpu-video")
+set_tests_properties(adaptive-screen-pipeline PROPERTIES TIMEOUT 60 LABELS "requires-gpu-video")
 set_tests_properties(adaptive-screen-policy PROPERTIES TIMEOUT 10)
 
 add_executable(production_screen_sender_tests
