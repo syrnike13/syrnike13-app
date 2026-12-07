@@ -18,6 +18,7 @@
 #include "public.sdk/source/vst/hosting/processdata.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -69,23 +70,28 @@ class ComponentHandler final : public U::Implements<U::Directly<IComponentHandle
  public:
   ComponentHandler(ParameterChangeTransfer& transfer, Vst3Effect::Notify notify)
       : transfer_(transfer), notify_(std::move(notify)) {}
+  void setReady(bool ready) noexcept { ready_.store(ready, std::memory_order_release); }
   tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
   tresult PLUGIN_API performEdit(ParamID id, ParamValue value) override {
     transfer_.addChange(id, value, 0);
     return kResultOk;
   }
   tresult PLUGIN_API endEdit(ParamID) override {
-    if (notify_) notify_(Vst3Notice::edited);
+    if (ready_.load(std::memory_order_acquire) && notify_) notify_(Vst3Notice::edited);
     return kResultOk;
   }
   tresult PLUGIN_API restartComponent(int32 flags) override {
-    if ((flags & (kLatencyChanged | kIoChanged | kReloadComponent)) && notify_) notify_(Vst3Notice::restart);
-    else if ((flags & kParamValuesChanged) && notify_) notify_(Vst3Notice::edited);
+    if (!ready_.load(std::memory_order_acquire) || !notify_) return kResultOk;
+    if (flags & kReloadComponent) notify_(Vst3Notice::reload);
+    if (flags & kIoChanged) notify_(Vst3Notice::ioChanged);
+    if (flags & kLatencyChanged) notify_(Vst3Notice::latencyChanged);
+    if (flags & kParamValuesChanged) notify_(Vst3Notice::edited);
     return kResultOk;
   }
  private:
   ParameterChangeTransfer& transfer_;
   Vst3Effect::Notify notify_;
+  std::atomic<bool> ready_{false};
 };
 
 class EditorFrame;
@@ -276,8 +282,29 @@ std::vector<Vst3PluginInfo> scanVst3Module(const std::string& path, std::string&
 
 Vst3Effect::Vst3Effect(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {
   latency_ = std::min<std::uint32_t>(impl_->processor->getLatencySamples(), EffectSlot::kMaximumLatencySamples);
+  if (impl_->handler) impl_->handler->setReady(true);
 }
 Vst3Effect::~Vst3Effect() = default;
+
+bool Vst3Effect::refreshLatency() noexcept {
+  const auto updated = std::min<std::uint32_t>(impl_->processor->getLatencySamples(),
+                                               EffectSlot::kMaximumLatencySamples);
+  if (updated == latency_) return false;
+  latency_ = updated;
+  return true;
+}
+
+bool Vst3Effect::ioLayoutChanged() const noexcept {
+  const auto inputs = impl_->component->getBusCount(kAudio, kInput);
+  const auto outputs = impl_->component->getBusCount(kAudio, kOutput);
+  if (inputs < 1 || outputs < 1) return true;
+  BusInfo in_bus{}, out_bus{};
+  if (impl_->component->getBusInfo(kAudio, kInput, 0, in_bus) != kResultOk ||
+      impl_->component->getBusInfo(kAudio, kOutput, 0, out_bus) != kResultOk) {
+    return true;
+  }
+  return in_bus.channelCount != impl_->input_channels || out_bus.channelCount != impl_->output_channels;
+}
 
 std::unique_ptr<Vst3Effect> Vst3Effect::create(const std::string& path, const std::string& class_id,
                                                const std::vector<std::uint8_t>* state, Notify notify) {

@@ -17,7 +17,8 @@ class AudioEffect {
  public:
   virtual ~AudioEffect() = default;
   virtual void process(float* samples, std::size_t count) noexcept = 0;
-  // Fixed for the lifetime of the effect; a plugin that changes it is rebuilt.
+  // Latency is read when the slot is created; if a plugin reports a change
+  // later, the host wraps the same effect in a new slot with an updated dry delay.
   virtual std::uint32_t latencySamples() const noexcept { return 0; }
   virtual void reset() noexcept {}
 };
@@ -63,7 +64,7 @@ class EffectSlot final {
  public:
   static constexpr std::uint32_t kMaximumLatencySamples = 48'000;  // 1 s
   // The label names the effect in crash reports (slot id and plugin name).
-  EffectSlot(std::unique_ptr<AudioEffect>, float mix, bool enabled, std::string label = {});
+  EffectSlot(std::shared_ptr<AudioEffect>, float mix, bool enabled, std::string label = {});
   const std::string& label() const noexcept { return label_; }
   void setMix(float) noexcept;
   void setEnabled(bool) noexcept;
@@ -71,11 +72,12 @@ class EffectSlot final {
   bool enabled() const noexcept { return enabled_.load(std::memory_order_relaxed); }
   std::uint32_t latencySamples() const noexcept { return latency_; }
   AudioEffect& effect() noexcept { return *effect_; }
+  const std::shared_ptr<AudioEffect>& sharedEffect() const noexcept { return effect_; }
   // Time spent inside the effect itself; a bypassed slot records nothing.
   const EffectLoad& load() const noexcept { return load_; }
   void process(float* samples, std::size_t count) noexcept;
  private:
-  std::unique_ptr<AudioEffect> effect_;
+  std::shared_ptr<AudioEffect> effect_;
   std::atomic<float> target_mix_;
   std::atomic<bool> enabled_;
   float mix_ = 0;  // realtime thread: effective (enable-gated) mix

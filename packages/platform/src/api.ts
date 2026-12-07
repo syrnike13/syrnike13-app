@@ -126,6 +126,7 @@ export const HotkeyActionSchema = Schema.Literals([
   'push-to-mute',
   'priority-push-to-talk',
   'toggle-vad',
+  'toggle-audio-effects',
 ])
 
 export type HotkeyAction = typeof HotkeyActionSchema.Type
@@ -381,12 +382,18 @@ export interface SyrnikeDesktopApi {
     getState(): Promise<AudioEffectsState>
     setChain(slots: readonly AudioEffectSlot[]): Promise<AudioEffectsState>
     updateSlot(update: AudioEffectSlotUpdate): Promise<void>
+    setBypassed(bypassed: boolean): Promise<AudioEffectsState>
+    savePreset(name: string): Promise<AudioEffectsState>
+    applyPreset(presetId: string): Promise<AudioEffectsState>
+    deletePreset(presetId: string): Promise<AudioEffectsState>
     openEditor(slotId: string): Promise<boolean>
     /** Load since the previous call; null while no plugin host runs. */
     getStats(): Promise<AudioEffectsStats | null>
     onStateChange(handler: (state: AudioEffectsState) => void): () => void
     getCatalog(): Promise<AudioPluginCatalog>
     scanPlugins(): Promise<AudioPluginCatalog>
+    addScanDirectory(): Promise<AudioPluginCatalog | null>
+    removeScanDirectory(dirPath: string): Promise<AudioPluginCatalog>
     onCatalogChange(handler: (catalog: AudioPluginCatalog) => void): () => void
   }
   overlay: {

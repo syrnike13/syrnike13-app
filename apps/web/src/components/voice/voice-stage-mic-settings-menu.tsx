@@ -28,6 +28,12 @@ import {
 } from '#/components/voice/voice-device-list'
 import { useAuth } from '#/features/auth/auth-context'
 import { useSettingsModal } from '#/features/settings/settings-modal-context'
+import { useAudioEffects } from '#/features/voice/use-audio-effects'
+import {
+  effectsSummaryLabel,
+  VoiceEffectsQuickMenuContent,
+} from '#/components/voice/voice-effects-quick-menu'
+import { uiFeatureFlags } from '#/lib/ui-feature-flags'
 import {
   ensureMediaDevicePermissionEffect,
   useMediaDevices,
@@ -184,6 +190,8 @@ export function VoicePanelMicSettingsMenuContent() {
         preferredAudioInputDevice={prefs.preferredAudioInputDevice}
       />
 
+      <MicSettingsEffectsRow />
+
       <MicSettingsSeparator />
 
       <VoicePopoverRow
@@ -230,6 +238,8 @@ export function VoiceStageMicSettingsMenuContent() {
           voicePreferenceStore.setPreferredAudioOutputDevice(deviceId)
         }}
       />
+
+      <MicSettingsEffectsRow />
 
       <MicSettingsSeparator />
 
@@ -313,6 +323,8 @@ export function VoiceSoundSettingsMenuContent() {
         }}
       />
 
+      <MicSettingsEffectsRow />
+
       <MicSettingsSeparator />
 
       <section className="space-y-2 px-0.5">
@@ -340,6 +352,51 @@ export function VoiceSoundSettingsMenuContent() {
         onClick={() => openSettings('voice')}
       />
     </div>
+  )
+}
+
+function MicSettingsEffectsRow() {
+  const t = useTranslations('voice')
+  const effects = useAudioEffects({ pollStats: false, loadCatalog: false })
+  const [open, setOpen] = useState(false)
+
+  if (!uiFeatureFlags.microphoneEffects || !effects.available) return null
+
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger
+        openOnHover
+        delay={50}
+        render={<Item size="xs" render={<button type="button" />} />}
+      >
+        <ItemContent>
+          <ItemTitle>{t('actions.effects')}</ItemTitle>
+          <ItemDescription className="truncate">
+            {effectsSummaryLabel(effects.state, t)}
+          </ItemDescription>
+        </ItemContent>
+        <ItemActions className="text-muted-foreground">
+          <ChevronRightIcon />
+        </ItemActions>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side="right"
+        align="start"
+        sideOffset={6}
+        className="z-420 w-68"
+      >
+        <div className="p-1">
+          <VoiceEffectsQuickMenuContent
+            state={effects.state}
+            onSetBypassed={effects.setBypassed}
+            onUpdateSlot={effects.updateSlot}
+            onOpenEditor={effects.openEditor}
+            onApplyPreset={effects.applyPreset}
+            onClose={() => setOpen(false)}
+          />
+        </div>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 
