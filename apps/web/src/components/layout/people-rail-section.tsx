@@ -15,6 +15,7 @@ import { Avatar, AvatarFallback } from '@syrnike13/ui/primitives/avatar'
 import type { CSSVars } from '#/lib/css-vars'
 import { useAuth } from '#/features/auth/auth-context'
 import { selectChannelNotificationBadge } from '#/features/notifications/notification-selectors'
+import { useNotificationPreferences } from '#/features/notifications/notification-preferences'
 import {
   getChannelLabel,
   getDmRecipientId,
@@ -106,8 +107,9 @@ function PeopleRailButton({
   const t = useTranslations('layout.voice')
   const tChat = useTranslations('chat')
   const users = useSyncStore((s) => s.users)
+  const notificationPreferences = useNotificationPreferences()
   const notificationBadge = useSyncStore((s) =>
-    selectChannelNotificationBadge(s, channel),
+    selectChannelNotificationBadge(s, channel, notificationPreferences),
   )
   const callTitle = useSyncStore((s) =>
     voiceCallMarkerTitleForCall(

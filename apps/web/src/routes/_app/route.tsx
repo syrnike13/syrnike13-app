@@ -7,6 +7,7 @@ import { DesktopShell } from '#/components/layout/desktop-shell'
 import { ThemeStudioProvider } from '#/features/appearance/theme-studio-context'
 import { CommandPaletteProvider } from '#/features/command-palette/command-palette-context'
 import { DesktopHotkeyProvider } from '#/features/hotkeys/desktop-hotkey-provider'
+import { useGlobalShortcuts } from '#/features/navigation/use-global-shortcuts'
 import { DesktopOverlayPublisher } from '#/features/overlay/desktop-overlay-publisher'
 import { DesktopTrayVoicePublisher } from '#/features/voice/desktop-tray-voice-publisher'
 import { AuthedGate } from '#/features/auth/authed-gate'
@@ -34,12 +35,18 @@ export const Route = createFileRoute('/_app')({
   component: DesktopLayout,
 })
 
+function GlobalShortcuts() {
+  useGlobalShortcuts()
+  return null
+}
+
 function DesktopLayout() {
   return (
     <AuthedGate>
       <CommandPaletteProvider>
         <ThemeStudioProvider>
           <DesktopHotkeyProvider>
+            <GlobalShortcuts />
             <DesktopOverlayPublisher />
             <DesktopTrayVoicePublisher />
             <DesktopShell />

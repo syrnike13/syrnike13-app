@@ -40,7 +40,6 @@ function renderCallMessage(message: Message) {
       channelId={CHANNEL_ID}
       users={{ [CALLER_ID]: caller }}
       emojis={{}}
-      messagesById={{ [message._id]: message }}
     />,
   )
 }
@@ -107,8 +106,7 @@ describe('MessageRow hover surface', () => {
         channelId={CHANNEL_ID}
         users={{ [CALLER_ID]: caller }}
         emojis={{}}
-        messagesById={{ [MESSAGE_ID]: message }}
-      />,
+        />,
     )
 
     const row = container.querySelector('[data-slot="message"]')
@@ -133,8 +131,7 @@ describe('MessageRow context menu', () => {
         channelId={CHANNEL_ID}
         users={{ [CALLER_ID]: caller }}
         emojis={{}}
-        messagesById={{ [message._id]: message }}
-        onReply={onReply}
+          onReply={onReply}
       />,
     )
 
@@ -166,8 +163,7 @@ describe('MessageRow embeds', () => {
         channelId={CHANNEL_ID}
         users={{ [CALLER_ID]: caller }}
         emojis={{}}
-        messagesById={{ [message._id]: message }}
-        compact={compact}
+          compact={compact}
       />,
     )
   }

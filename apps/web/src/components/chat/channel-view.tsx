@@ -6,6 +6,7 @@ import {
 } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { Effect } from 'effect'
+import { toast } from 'sonner'
 import {
   ChevronLeftIcon,
   HashIcon,
@@ -62,7 +63,11 @@ import { cn } from '#/lib/utils'
 import { attachmentPreviewUrl } from '#/lib/media'
 import { VoiceTextChannelDock } from '#/components/voice/voice-text-channel-dock'
 import { channelHasVoice, isServerVoiceChannel } from '#/lib/channel-voice'
-import { canMessageUser } from '#/features/authorization/authorization'
+import {
+  canMessageUser,
+  canPinMessages,
+} from '#/features/authorization/authorization'
+import { channelSearchRequest } from '#/features/navigation/channel-search-request'
 import { blockUserRelationship } from '#/features/friends/friend-actions'
 import { closeVoiceCallNotification } from '#/features/notifications/voice-call-notifications'
 import {
@@ -130,6 +135,7 @@ export function ChannelView({
   )
   const [composerHeight, setComposerHeight] = useState(56)
   const observedChannelRef = useRef(false)
+  const headerRef = useRef<HTMLElement>(null)
   const channelContentRef = useRef<HTMLDivElement>(null)
   const inlineVoiceStageRef = useRef<HTMLElement>(null)
 
@@ -158,6 +164,48 @@ export function ChannelView({
     stopTyping,
   } = chat
   const syncReady = useSyncStore((state) => state.ready)
+  const channelServer = useSyncStore((state) =>
+    channel?.channel_type === 'TextChannel'
+      ? state.servers[channel.server]
+      : undefined,
+  )
+  const currentServerMember = useSyncStore((state) =>
+    serverIdForSelection && auth.user?._id
+      ? state.members[`${serverIdForSelection}:${auth.user._id}`]
+      : undefined,
+  )
+  // Subscribed so a fresh permission snapshot re-evaluates the pin actions.
+  useSyncStore((state) => state.authorization)
+  // Deleting other members' messages is decided per row in
+  // `useMessageActions`; the feed props cannot carry it without message-row.
+  const canPinChannelMessages = canPinMessages(
+    channelServer,
+    channel,
+    currentServerMember,
+    auth.user?._id,
+  )
+
+  // Ctrl/Cmd+F asks the header search to open; only the visible control reacts.
+  useEffect(() => {
+    return channelSearchRequest.subscribe(() => {
+      const header = headerRef.current
+      if (!header) return
+      const searchLabel = t('searchMessages')
+      for (const element of header.querySelectorAll<HTMLElement>(
+        "input[type='search'], button[aria-label]",
+      )) {
+        if (element.getClientRects().length === 0) continue
+        if (element instanceof HTMLInputElement) {
+          element.focus()
+          return
+        }
+        if (element.getAttribute('aria-label') === searchLabel) {
+          element.click()
+          return
+        }
+      }
+    })
+  }, [t])
 
   useEffect(() => {
     if (channel) {
@@ -383,6 +431,7 @@ export function ChannelView({
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {!dmInCallLayout ? (
         <header
+          ref={headerRef}
           className={cn(
             shellColumnHeaderClass,
             shellChromeSurface,
@@ -634,8 +683,16 @@ export function ChannelView({
                 if (!token || message.author === auth.user?._id) return
                 setBlockUserId(message.author)
               }}
-              onPin={(message) => void handlePin(message)}
-              onUnpin={(message) => void handleUnpin(message)}
+              onPin={
+                canPinChannelMessages
+                  ? (message) => void handlePin(message)
+                  : undefined
+              }
+              onUnpin={
+                canPinChannelMessages
+                  ? (message) => void handleUnpin(message)
+                  : undefined
+              }
               onToggleReaction={async (messageId, emoji, active) => {
                 if (!token || !auth.user?._id) return
                 const userId = auth.user._id
@@ -673,6 +730,7 @@ export function ChannelView({
                           userId,
                           active,
                         )
+                        toast.error(t('reactionError'))
                       }),
                     ),
                   ),

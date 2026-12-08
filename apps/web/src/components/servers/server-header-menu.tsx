@@ -1,5 +1,9 @@
 import { useState } from 'react'
+import { toast } from 'sonner'
 import {
+  BellIcon,
+  BellOffIcon,
+  CheckCheckIcon,
   ChevronDownIcon,
   CopyIcon,
   FolderPlusIcon,
@@ -31,12 +35,24 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@syrnike13/ui/primitives/dropdown-menu'
 import { useAuth } from '#/features/auth/auth-context'
 import { deleteOrLeaveServerEffect } from '#/features/api/servers-api'
+import { ackServerEffect } from '#/features/api/sync-api'
 import { useAppRoutePrefix } from '#/features/navigation/route-prefix'
+import {
+  isServerMuted,
+  notificationPreferencesStore,
+  useNotificationPreferences,
+  type ServerNotificationLevel,
+} from '#/features/notifications/notification-preferences'
 import { listServerChannels } from '#/features/sync/selectors'
 import { syncStore, useSyncStore } from '#/features/sync/sync-store'
 import { writeClipboardTextEffect } from '#/lib/clipboard'
@@ -72,6 +88,13 @@ export function ServerHeaderMenu({
       )
     : null
   const canLeave = Boolean(menuPermissions?.leave && !isOwner)
+  const notificationPreferences = useNotificationPreferences()
+  const serverMuted = isServerMuted(notificationPreferences, serverId)
+  const serverNotificationLevel: ServerNotificationLevel =
+    notificationPreferences.servers[serverId]?.level ?? 'all'
+  const suppressEveryone = Boolean(
+    notificationPreferences.servers[serverId]?.suppressEveryone,
+  )
   const privacy = usePrivacy()
   const dmsAllowed =
     !privacy.privacy.dm_restricted_servers.includes(serverId)
@@ -118,6 +141,7 @@ export function ServerHeaderMenu({
       }).pipe(
         Effect.catch(() =>
           Effect.sync(() => {
+            toast.error(t('leaveError'))
           }),
         ),
         Effect.ensuring(Effect.sync(() => setRemovingServer(false))),
@@ -133,12 +157,32 @@ export function ServerHeaderMenu({
       menuPermissions?.createChannel,
   )
 
+  async function markServerRead() {
+    const token = auth.session?.token
+    if (!token) return
+    syncStore.markServerChannelsRead(serverId)
+    setMenuOpen(false)
+    await Effect.runPromise(
+      ackServerEffect(token, serverId).pipe(
+        Effect.matchEffect({
+          onFailure: () =>
+            Effect.sync(() => {
+              toast.error(t('markReadError'))
+            }),
+          onSuccess: () => Effect.void,
+        }),
+      ),
+    )
+  }
+
   async function copyServerId() {
     await Effect.runPromise(
       writeClipboardTextEffect(serverId).pipe(
         Effect.matchEffect({
           onFailure: () =>
-            Effect.sync(() => {}),
+            Effect.sync(() => {
+              toast.error(t('copyError'))
+            }),
           onSuccess: () =>
             Effect.sync(() => {
               setMenuOpen(false)
@@ -172,6 +216,65 @@ export function ServerHeaderMenu({
           />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" sideOffset={4} className="min-w-56">
+          <DropdownMenuItem onClick={() => void markServerRead()}>
+            <CheckCheckIcon />
+            {t('markRead')}
+          </DropdownMenuItem>
+          <DropdownMenuCheckboxItem
+            checked={serverMuted}
+            closeOnClick={false}
+            onCheckedChange={(checked) =>
+              notificationPreferencesStore.setServerMuted(serverId, checked)
+            }
+          >
+            <BellOffIcon />
+            {t('muteServer')}
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <BellIcon />
+              {t('notifications')}
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="w-56">
+              <DropdownMenuRadioGroup
+                value={serverNotificationLevel}
+                onValueChange={(value) => {
+                  if (
+                    value === 'all' ||
+                    value === 'mentions' ||
+                    value === 'nothing'
+                  ) {
+                    notificationPreferencesStore.setServerLevel(serverId, value)
+                  }
+                }}
+              >
+                <DropdownMenuRadioItem value="all" closeOnClick={false}>
+                  {t('notifyAll')}
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="mentions" closeOnClick={false}>
+                  {t('notifyMentions')}
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="nothing" closeOnClick={false}>
+                  {t('notifyNothing')}
+                </DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuCheckboxItem
+                checked={suppressEveryone}
+                closeOnClick={false}
+                description={t('suppressEveryoneHint')}
+                onCheckedChange={(checked) =>
+                  notificationPreferencesStore.setServerSuppressEveryone(
+                    serverId,
+                    checked,
+                  )
+                }
+              >
+                {t('suppressEveryone')}
+              </DropdownMenuCheckboxItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuSeparator />
           {menuPermissions?.invite ? (
             <DropdownMenuItem
               onClick={() => openDialog(() => setInviteOpen(true))}

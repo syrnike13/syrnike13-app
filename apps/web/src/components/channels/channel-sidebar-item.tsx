@@ -1,6 +1,8 @@
 import { Link, useMatch, useNavigate, useRouterState } from '@tanstack/react-router'
 import { useTranslations } from '@syrnike13/ui/i18n'
 import {
+  BellIcon,
+  BellOffIcon,
   CheckCheckIcon,
   HashIcon,
   HeadphonesIcon,
@@ -11,6 +13,7 @@ import {
   UsersIcon,
 } from '#/components/icons'
 import { useState, type DragEvent, type MouseEvent } from 'react'
+import { toast } from 'sonner'
 import type { Channel } from '@syrnike13/api-types'
 import type { DraggableProvidedDragHandleProps } from '@hello-pangea/dnd'
 import { Effect } from 'effect'
@@ -22,9 +25,15 @@ import { Button } from '@syrnike13/ui/primitives/button'
 import { SidebarMenuButton } from '@syrnike13/ui/primitives/sidebar'
 import {
   ContextMenu,
+  ContextMenuCheckboxItem,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuRadioGroup,
+  ContextMenuRadioItem,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from '@syrnike13/ui/primitives/context-menu'
 import {
@@ -42,6 +51,13 @@ import { editServerMemberEffect } from '#/features/api/servers-api'
 import { deleteChannelEffect } from '#/features/api/channels-api'
 import { createChannelInviteEffect } from '#/features/api/invites-api'
 import { selectChannelNotificationBadge } from '#/features/notifications/notification-selectors'
+import {
+  isChannelDirectlyMuted,
+  isChannelMuted,
+  notificationPreferencesStore,
+  useNotificationPreferences,
+  type NotificationLevel,
+} from '#/features/notifications/notification-preferences'
 import type { ChannelUnreadState } from '#/features/sync/types'
 import {
   getChannelLabel,
@@ -193,6 +209,7 @@ export function ChannelSidebarItem({
       }).pipe(
         Effect.catch(() =>
           Effect.sync(() => {
+            toast.error(t('deleteError'))
           }),
         ),
         Effect.ensuring(Effect.sync(() => setDeletingChannel(false))),
@@ -204,8 +221,16 @@ export function ChannelSidebarItem({
   const active = channel._id === activeChannelId
   const connectedVoice = voice.channelId === channel._id
   const connectedVoiceReady = connectedVoice && voice.status === 'connected'
+  const notificationPreferences = useNotificationPreferences()
+  const channelMuted = isChannelMuted(notificationPreferences, channel)
+  const channelDirectlyMuted = isChannelDirectlyMuted(
+    notificationPreferences,
+    channel._id,
+  )
+  const channelNotificationLevel: NotificationLevel =
+    notificationPreferences.channels[channel._id]?.level ?? 'default'
   const notificationBadge = useSyncStore((s) =>
-    selectChannelNotificationBadge(s, channel),
+    selectChannelNotificationBadge(s, channel, notificationPreferences),
   )
   const voiceCall = useSyncStore((s) => s.voiceCalls[channel._id])
   const voiceCallRingingDismissed = useSyncStore((s) =>
@@ -238,13 +263,10 @@ export function ChannelSidebarItem({
       ackChannelEffect(token, channel._id, lastId).pipe(
         Effect.matchEffect({
           onFailure: () =>
-            Effect.sync(() =>
-              {},
-            ),
-          onSuccess: () =>
-            Effect.sync(() =>
-              {},
-            ),
+            Effect.sync(() => {
+              toast.error(t('markReadError'))
+            }),
+          onSuccess: () => Effect.void,
         }),
       ),
     )
@@ -256,9 +278,10 @@ export function ChannelSidebarItem({
       writeClipboardTextEffect(url).pipe(
         Effect.matchEffect({
           onFailure: () =>
-            Effect.sync(() => {}),
-          onSuccess: () =>
-            Effect.sync(() => {}),
+            Effect.sync(() => {
+              toast.error(t('copyError'))
+            }),
+          onSuccess: () => Effect.void,
         }),
       ),
     )
@@ -280,6 +303,7 @@ export function ChannelSidebarItem({
       }).pipe(
         Effect.catch(() =>
           Effect.sync(() => {
+            toast.error(t('createError'))
           }),
         ),
       ),
@@ -392,6 +416,7 @@ export function ChannelSidebarItem({
       targetMember,
     )
     if (!mayMove) {
+      toast.error(t('moveNoPermission'))
       return
     }
 
@@ -406,9 +431,9 @@ export function ChannelSidebarItem({
         Effect.matchEffect({
           onFailure: () =>
             Effect.sync(() => {
+              toast.error(t('moveError'))
             }),
-          onSuccess: () =>
-            Effect.sync(() => {}),
+          onSuccess: () => Effect.void,
         }),
         Effect.ensuring(Effect.sync(() => setMovingVoiceMember(false))),
       ),
@@ -447,6 +472,7 @@ export function ChannelSidebarItem({
           isActive={active}
           className={cn(
             connectedVoice && !active && 'text-foreground',
+            channelMuted && !active && 'text-muted-foreground opacity-70',
             hasActions && 'group-hover/channel:pr-16',
             canManage &&
               dragHandleProps &&
@@ -501,6 +527,14 @@ export function ChannelSidebarItem({
             <HashIcon className="size-5 shrink-0" />
           )}
           <span className="min-w-0 flex-1 truncate">{label}</span>
+          {channelMuted ? (
+            <span
+              title={t('muted')}
+              className="flex shrink-0 items-center justify-center text-muted-foreground"
+            >
+              <BellOffIcon aria-hidden="true" className="size-3.5" />
+            </span>
+          ) : null}
           {voiceCallMarkerTitle ? (
             <span
               title={voiceCallMarkerTitle}
@@ -555,6 +589,57 @@ export function ChannelSidebarItem({
         <CheckCheckIcon />
         {t('markRead')}
       </ContextMenuItem>
+      <ContextMenuSeparator />
+      <ContextMenuCheckboxItem
+        checked={channelDirectlyMuted}
+        closeOnClick={false}
+        onCheckedChange={(checked) =>
+          notificationPreferencesStore.setChannelMuted(channel._id, checked)
+        }
+      >
+        <BellOffIcon />
+        {t('muteChannel')}
+      </ContextMenuCheckboxItem>
+      {isServerChannel && !serverVoice ? (
+        <ContextMenuSub>
+          <ContextMenuSubTrigger>
+            <BellIcon />
+            {t('notifications')}
+          </ContextMenuSubTrigger>
+          <ContextMenuSubContent className="w-48">
+            <ContextMenuRadioGroup
+              value={channelNotificationLevel}
+              onValueChange={(value) => {
+                if (
+                  value === 'default' ||
+                  value === 'all' ||
+                  value === 'mentions' ||
+                  value === 'nothing'
+                ) {
+                  notificationPreferencesStore.setChannelLevel(
+                    channel._id,
+                    value,
+                  )
+                }
+              }}
+            >
+              <ContextMenuRadioItem value="default" closeOnClick={false}>
+                {t('notifyDefault')}
+              </ContextMenuRadioItem>
+              <ContextMenuRadioItem value="all" closeOnClick={false}>
+                {t('notifyAll')}
+              </ContextMenuRadioItem>
+              <ContextMenuRadioItem value="mentions" closeOnClick={false}>
+                {t('notifyMentions')}
+              </ContextMenuRadioItem>
+              <ContextMenuRadioItem value="nothing" closeOnClick={false}>
+                {t('notifyNothing')}
+              </ContextMenuRadioItem>
+            </ContextMenuRadioGroup>
+          </ContextMenuSubContent>
+        </ContextMenuSub>
+      ) : null}
+      <ContextMenuSeparator />
       <ContextMenuItem onClick={() => void copyLink()}>
         <LinkIcon />
         {t('copyLink')}

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { Effect } from 'effect'
+import { toast } from 'sonner'
 import {
   BanIcon,
   CopyIcon,
@@ -59,6 +60,7 @@ import { syncStore, useSyncStore } from '#/features/sync/sync-store'
 import { useVoiceSession } from '#/features/voice/voice-session-context'
 import { UserContextMenuVoiceControls } from '#/components/user/user-context-menu-voice-controls'
 import { writeClipboardTextEffect } from '#/lib/clipboard'
+import { apiErrorMessage } from '#/lib/api/error-message'
 import {
   isServerVoiceChannel,
   serverChannelServerId,
@@ -188,7 +190,7 @@ function UserRolesContextMenuSub({
         ),
         Effect.catch((error) =>
           Effect.sync(() => {
-            console.error('[user-context-menu] role update failed', error)
+            toast.error(apiErrorMessage(error, t('rolesUpdateError')))
           }),
         ),
         Effect.ensuring(
@@ -417,7 +419,7 @@ export function UserContextMenuContent({
         ),
         Effect.catch((error) =>
           Effect.sync(() => {
-            console.error('[user-context-menu] kick failed', error)
+            toast.error(apiErrorMessage(error, t('kickError')))
           }),
         ),
         Effect.ensuring(Effect.sync(() => setKicking(false))),
@@ -455,7 +457,7 @@ export function UserContextMenuContent({
         ),
         Effect.catch((error) =>
           Effect.sync(() => {
-            console.error('[user-context-menu] ban failed', error)
+            toast.error(apiErrorMessage(error, t('banError')))
           }),
         ),
         Effect.ensuring(Effect.sync(() => setBanning(false))),
@@ -479,7 +481,8 @@ export function UserContextMenuContent({
   async function copyUserId() {
     try {
       await Effect.runPromise(writeClipboardTextEffect(user._id))
-    } catch {
+    } catch (error) {
+      toast.error(apiErrorMessage(error, t('copyError')))
     }
   }
 

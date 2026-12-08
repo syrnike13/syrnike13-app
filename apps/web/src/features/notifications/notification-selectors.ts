@@ -7,6 +7,12 @@ import {
   listUsersByRelationship,
 } from '#/features/sync/selectors'
 import type { SyncState } from '#/features/sync/types'
+import {
+  notificationPreferencesStore,
+  shouldShowMentionBadgeForChannel,
+  shouldShowUnreadDotForChannel,
+  type NotificationPreferences,
+} from './notification-preferences'
 
 export type NotificationBadgeState = {
   count: number
@@ -28,17 +34,24 @@ function badge(count: number, urgent = false): NotificationBadgeState {
   }
 }
 
-function isUnreadChannel(state: SyncState, channel: Channel) {
+function isUnreadChannel(
+  state: SyncState,
+  channel: Channel,
+  preferences: NotificationPreferences,
+) {
+  if (!shouldShowUnreadDotForChannel(preferences, channel)) return false
   return isChannelUnread(channel, state.unreads[channel._id])
 }
 
-function hasChannelNotification(state: SyncState, channel: Channel) {
-  const unread = state.unreads[channel._id]
-  return (
-    isChannelUnread(channel, unread) ||
-    channelUnreadMentionCount(unread) > 0
-  )
+function visibleMentionCount(
+  state: SyncState,
+  channel: Channel,
+  preferences: NotificationPreferences,
+) {
+  if (!shouldShowMentionBadgeForChannel(preferences, channel)) return 0
+  return channelUnreadMentionCount(state.unreads[channel._id])
 }
+
 export function selectFriendRequestNotificationBadge(
   state: SyncState,
   currentUserId?: string,
@@ -61,27 +74,29 @@ export function selectServerNotificationBadge(
   state: SyncState,
   serverId: string,
   _currentUserId?: string,
+  preferences: NotificationPreferences = notificationPreferencesStore.getState(),
 ): NotificationBadgeState {
-  const notifiedChannels = listServerChannels(
-    state,
-    serverId,
-    _currentUserId,
-  ).filter((channel) => hasChannelNotification(state, channel))
-  const mentionCount = notifiedChannels.reduce(
-    (count, channel) =>
-      count + channelUnreadMentionCount(state.unreads[channel._id]),
+  const channels = listServerChannels(state, serverId, _currentUserId)
+  const mentionCount = channels.reduce(
+    (count, channel) => count + visibleMentionCount(state, channel, preferences),
     0,
   )
 
   if (mentionCount > 0) return badge(mentionCount, true)
-  return badge(notifiedChannels.length)
+  const unreadCount = channels.filter((channel) =>
+    isUnreadChannel(state, channel, preferences),
+  ).length
+  return badge(unreadCount)
 }
 
 export function selectChannelNotificationBadge(
   state: SyncState,
   channel: Channel,
+  preferences: NotificationPreferences = notificationPreferencesStore.getState(),
 ): NotificationBadgeState {
-  const mentionCount = channelUnreadMentionCount(state.unreads[channel._id])
+  const mentionCount = visibleMentionCount(state, channel, preferences)
   if (mentionCount > 0) return badge(mentionCount, true)
-  return isUnreadChannel(state, channel) ? badge(1) : EMPTY_NOTIFICATION_BADGE
+  return isUnreadChannel(state, channel, preferences)
+    ? badge(1)
+    : EMPTY_NOTIFICATION_BADGE
 }

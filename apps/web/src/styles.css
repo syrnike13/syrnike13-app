@@ -1058,6 +1058,25 @@ html {
   transform: scale(1.02);
 }
 
+/*
+ * Reduced motion: keep every state change readable and drop decorative
+ * movement. Transitions and one-shot animations resolve immediately instead
+ * of being removed, so open/close and hover states still switch correctly;
+ * infinite decorative loops stop after their first frame.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    animation-delay: 0ms;
+    transition-duration: 0.01ms;
+    transition-delay: 0ms;
+    scroll-behavior: auto;
+  }
+}
+
 .tiptap {
   outline: none;
 }

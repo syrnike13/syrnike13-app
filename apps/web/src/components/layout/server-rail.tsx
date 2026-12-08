@@ -20,6 +20,7 @@ import {
   selectHomeNotificationBadge,
   selectServerNotificationBadge,
 } from '#/features/notifications/notification-selectors'
+import { useNotificationPreferences } from '#/features/notifications/notification-preferences'
 import { listServerChannels, listServers } from '#/features/sync/selectors'
 import { syncStore, useSyncStore } from '#/features/sync/sync-store'
 import { selectedServerIdForChannel } from '#/features/navigation/channel-server-context'
@@ -343,8 +344,14 @@ function ServerRailButton({
   const contextualServerId = activeChannelId
     ? selectedServerIdForChannel(activeChannel)
     : selectedServerId
+  const notificationPreferences = useNotificationPreferences()
   const notificationBadge = useSyncStore((s) =>
-    selectServerNotificationBadge(s, server._id, currentUserId),
+    selectServerNotificationBadge(
+      s,
+      server._id,
+      currentUserId,
+      notificationPreferences,
+    ),
   )
   const firstChannelId = useSyncStore((s) => {
     const channels = listServerChannels(s, server._id, currentUserId)

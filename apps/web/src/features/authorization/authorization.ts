@@ -379,6 +379,34 @@ export function canManageChannelWebhooks(
   )
 }
 
+/**
+ * Pinning is a personal action in DMs and groups (no server roles exist
+ * there) and a channel-scoped permission inside a server.
+ */
+export function canPinMessages(
+  server: Server | undefined,
+  channel: Channel | undefined,
+  _member: Member | undefined,
+  _currentUserId: string | undefined,
+) {
+  if (!channel) return false
+  if (channel.channel_type !== 'TextChannel') return true
+  return Boolean(server && channelHas(channel, ChannelPermission.PinMessages))
+}
+
+/** Moderating other members' messages: server channels only, never DMs. */
+export function canManageMessages(
+  server: Server | undefined,
+  channel: Channel | undefined,
+  _member: Member | undefined,
+  _currentUserId: string | undefined,
+) {
+  if (!channel || channel.channel_type !== 'TextChannel') return false
+  return Boolean(
+    server && channelHas(channel, ChannelPermission.ManageMessages),
+  )
+}
+
 /** Starting Activities in a voice channel (ADR-0011). */
 export function canUseActivities(channel: { _id: string } | string | undefined) {
   return channelHas(channel, ChannelPermission.UseActivities)

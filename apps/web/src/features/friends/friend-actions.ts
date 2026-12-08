@@ -1,5 +1,6 @@
 import type { User } from '@syrnike13/api-types'
 import { Effect } from 'effect'
+import { toast } from 'sonner'
 
 import {
   acceptFriendRequestEffect,
@@ -8,7 +9,9 @@ import {
   sendFriendRequestEffect,
   unblockUserEffect,
 } from '#/features/api/users-api'
+import { appTranslator } from '#/features/i18n/module-translator'
 import { syncStore } from '#/features/sync/sync-store'
+import { apiErrorMessage } from '#/lib/api/error-message'
 
 export type FriendActionDeps = {
   acceptFriendRequest: typeof acceptFriendRequestEffect
@@ -17,6 +20,8 @@ export type FriendActionDeps = {
   sendFriendRequest: typeof sendFriendRequestEffect
   unblockUser: typeof unblockUserEffect
   upsertUser: (user: User) => void
+  /** Error-only feedback sink; defaults to the global toast. */
+  notifyError?: (message: string) => void
 }
 
 const defaultDeps: FriendActionDeps = {
@@ -26,6 +31,9 @@ const defaultDeps: FriendActionDeps = {
   sendFriendRequest: sendFriendRequestEffect,
   unblockUser: unblockUserEffect,
   upsertUser: syncStore.upsertUser,
+  notifyError: (message) => {
+    toast.error(message)
+  },
 }
 
 function friendRequestUsername(user: User) {
@@ -36,6 +44,7 @@ const runFriendAction = Effect.fn('friends.runAction')(
   function*(
     request: () => Effect.Effect<User, unknown>,
     deps: FriendActionDeps,
+    errorKey: string,
   ) {
     const action = Effect.gen(function*() {
       const updatedUser = yield* request()
@@ -48,7 +57,21 @@ const runFriendAction = Effect.fn('friends.runAction')(
       return updatedUser
     })
 
-    return yield* action
+    return yield* action.pipe(
+      // The failure still propagates; callers only close their busy state.
+      Effect.tapError((error) =>
+        Effect.sync(() => {
+          const notifyError =
+            deps.notifyError ??
+            ((message: string) => {
+              toast.error(message)
+            })
+          notifyError(
+            apiErrorMessage(error, appTranslator('friends')(errorKey)),
+          )
+        }),
+      ),
+    )
   },
 )
 
@@ -72,6 +95,7 @@ export function sendFriendRequestByUsername(
   return runFriendAction(
     () => deps.sendFriendRequest(token, username),
     deps,
+    'requestSendError',
   )
 }
 
@@ -83,6 +107,7 @@ export function acceptIncomingFriendRequest(
   return runFriendAction(
     () => deps.acceptFriendRequest(token, userId),
     deps,
+    'requestAcceptError',
   )
 }
 
@@ -94,6 +119,7 @@ export function declineIncomingFriendRequest(
   return runFriendAction(
     () => deps.removeFriendOrRequest(token, userId),
     deps,
+    'requestDeclineError',
   )
 }
 
@@ -105,6 +131,7 @@ export function cancelOutgoingFriendRequest(
   return runFriendAction(
     () => deps.removeFriendOrRequest(token, userId),
     deps,
+    'requestCancelError',
   )
 }
 
@@ -116,6 +143,7 @@ export function removeFriend(
   return runFriendAction(
     () => deps.removeFriendOrRequest(token, userId),
     deps,
+    'friendRemoveError',
   )
 }
 
@@ -135,6 +163,7 @@ export function blockUserRelationship(
   return runFriendAction(
     () => deps.blockUser(token, userId),
     deps,
+    'userBlockError',
   )
 }
 
@@ -146,5 +175,6 @@ export function unblockBlockedUser(
   return runFriendAction(
     () => deps.unblockUser(token, userId),
     deps,
+    'userUnblockError',
   )
 }

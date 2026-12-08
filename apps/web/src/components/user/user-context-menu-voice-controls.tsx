@@ -6,6 +6,7 @@ import type {
   Server,
 } from '@syrnike13/api-types'
 import { Effect } from 'effect'
+import { toast } from 'sonner'
 import { useTranslations } from '@syrnike13/ui/i18n'
 
 import {
@@ -32,6 +33,7 @@ import {
   useVoiceListenerStore,
 } from '#/features/voice/voice-listener-store'
 import { runtimeChannelName } from '#/lib/channel-voice'
+import { apiErrorMessage } from '#/lib/api/error-message'
 import {
   canDeafenServerMember,
   canMoveServerMember,
@@ -170,8 +172,9 @@ export function UserContextMenuVoiceControls({
             }
           }),
         ),
-        Effect.catch(() =>
+        Effect.catch((error) =>
           Effect.sync(() => {
+            toast.error(apiErrorMessage(error, t('updateError')))
           }),
         ),
         Effect.ensuring(Effect.sync(() => setPendingAction(null))),

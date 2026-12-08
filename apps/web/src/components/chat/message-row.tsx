@@ -1,5 +1,18 @@
-import { Fragment, useMemo, useState, type ReactElement } from 'react'
-import type { Emoji, Member, Message, Server, User } from '@syrnike13/api-types'
+import {
+  Fragment,
+  memo,
+  useMemo,
+  useState,
+  type ReactElement,
+} from 'react'
+import type {
+  Channel,
+  Emoji,
+  Member,
+  Message,
+  Server,
+  User,
+} from '@syrnike13/api-types'
 import { useTranslations } from '@syrnike13/ui/i18n'
 import { PinIcon } from '#/components/icons'
 
@@ -42,7 +55,10 @@ import {
   type MemberRoleEntry,
 } from '#/features/sync/selectors'
 import { useSyncStore } from '#/features/sync/sync-store'
-import { isMessageMentioningUser } from '#/lib/mentions'
+import {
+  isMessageMentioningUser,
+  MESSAGE_ENTITY_RE,
+} from '#/lib/mentions'
 import { renderMessageContent } from '#/lib/message-markdown'
 import { messageCreatedAt } from '#/lib/message-time'
 import { useMessageTimeShort, useMessageTimestamp } from '#/lib/use-message-time'
@@ -55,7 +71,6 @@ export type MessageRowProps = {
   channelId: string
   users: Record<string, User>
   emojis: Record<string, Emoji>
-  messagesById: Record<string, Message>
   currentUserId?: string
   serverId?: string
   /** Продолжение группы от того же автора — без аватара и заголовка. */
@@ -74,6 +89,90 @@ export type MessageRowProps = {
     emoji: string,
     active: boolean,
   ) => void
+}
+
+const EMPTY_CHANNELS: Record<string, Channel> = {}
+const EMPTY_MEMBERS: Record<string, Member> = {}
+const EMPTY_MESSAGES_BY_ID: Record<string, Message> = {}
+const EMPTY_IDS: readonly string[] = []
+
+/**
+ * Собственная копия шаблона entity-токенов: `matchAll` клонирует регулярное
+ * выражение, а общий экземпляр из моста делит `lastIndex` с `.replace`.
+ */
+const ENTITY_TOKEN_RE = new RegExp(MESSAGE_ENTITY_RE.source, 'g')
+
+/** Id каналов и пользователей, упомянутых в тексте сообщения. */
+function referencedEntityIds(content: string | null | undefined): {
+  channelIds: readonly string[]
+  userIds: readonly string[]
+} {
+  if (!content) return { channelIds: EMPTY_IDS, userIds: EMPTY_IDS }
+
+  let channelIds: string[] | null = null
+  let userIds: string[] | null = null
+
+  for (const match of content.matchAll(ENTITY_TOKEN_RE)) {
+    const marker = match[1]
+    const id = match[2]
+    if (marker === '#') {
+      channelIds ??= []
+      if (!channelIds.includes(id)) channelIds.push(id)
+    } else if (marker === '@') {
+      userIds ??= []
+      if (!userIds.includes(id)) userIds.push(id)
+    }
+  }
+
+  return {
+    channelIds: channelIds ?? EMPTY_IDS,
+    userIds: userIds ?? EMPTY_IDS,
+  }
+}
+
+function pickChannels(
+  channels: Record<string, Channel>,
+  ids: readonly string[],
+): Record<string, Channel> {
+  if (ids.length === 0) return EMPTY_CHANNELS
+
+  const next: Record<string, Channel> = {}
+  for (const id of ids) {
+    const channel = channels[id]
+    if (channel) next[id] = channel
+  }
+  return next
+}
+
+function pickMembers(
+  members: Record<string, Member>,
+  serverId: string | undefined,
+  ids: readonly string[],
+): Record<string, Member> {
+  if (!serverId || ids.length === 0) return EMPTY_MEMBERS
+
+  const next: Record<string, Member> = {}
+  for (const id of ids) {
+    const member = members[`${serverId}:${id}`]
+    if (member) next[`${serverId}:${id}`] = member
+  }
+  return next
+}
+
+/**
+ * Снимок `useSyncStore` обязан быть стабилен по ссылке: без этого строка
+ * перерендеривается на любое изменение чужого канала или участника.
+ */
+function shallowRecordEqual<T>(
+  previous: Record<string, T>,
+  next: Record<string, T>,
+): boolean {
+  if (previous === next) return true
+
+  const previousKeys = Object.keys(previous)
+  const nextKeys = Object.keys(next)
+  if (previousKeys.length !== nextKeys.length) return false
+  return previousKeys.every((key) => previous[key] === next[key])
 }
 
 function memberDisplayColor(
@@ -120,12 +219,15 @@ function MessageAuthorProfileTrigger({
   )
 }
 
-export function MessageRow({
+/**
+ * Строка ленты мемоизирована: без `memo` любое изменение канала (например,
+ * `last_message_id` у нового сообщения) перерисовывало бы все строки чата.
+ */
+export const MessageRow = memo(function MessageRow({
   message,
   channelId,
   users,
   emojis,
-  messagesById,
   currentUserId,
   serverId,
   compact = false,
@@ -157,6 +259,36 @@ export function MessageRow({
       : undefined,
   )
 
+  /** Цель ответа читается из кэша канала, а не из карты всех сообщений ленты. */
+  const replyId = message.replies?.[0]
+  const replyMessage = useSyncStore((s) =>
+    replyId ? s.messages[message.channel]?.[replyId] : undefined,
+  )
+  const replyMessagesById = useMemo(
+    () =>
+      replyId && replyMessage
+        ? { [replyId]: replyMessage }
+        : EMPTY_MESSAGES_BY_ID,
+    [replyId, replyMessage],
+  )
+
+  /**
+   * Подписка только на упомянутые в тексте каналы и участников: полные карты
+   * `s.channels` / `s.members` перерисовывали каждую строку на любое событие.
+   */
+  const { channelIds, userIds } = useMemo(
+    () => referencedEntityIds(message.content),
+    [message.content],
+  )
+  const channels = useSyncStore(
+    (s) => pickChannels(s.channels, channelIds),
+    shallowRecordEqual,
+  )
+  const members = useSyncStore(
+    (s) => pickMembers(s.members, serverId, userIds),
+    shallowRecordEqual,
+  )
+
   const name = messageAuthorName(message, users, ts('unknownUser'))
   const authorUser = message.user ?? users[message.author]
   const avatarOverride =
@@ -168,7 +300,6 @@ export function MessageRow({
   const hasEmbeds = embeds.length > 0
   /** Строку с embed не схлопываем, даже если лента пометила её продолжением группы. */
   const isCompact = compact && !hasEmbeds
-  const replyId = message.replies?.[0]
   const showReplyQuote = Boolean(replyId && !isCompact)
   const edited = Boolean(message.edited)
   const createdAt = messageCreatedAt(message)
@@ -178,13 +309,11 @@ export function MessageRow({
   const authorRoles =
     server && member ? memberRoleEntries(server, member) : undefined
   const hideAuthorMessage = authorUser?._id === currentUserId
-  const channels = useSyncStore((s) => s.channels)
   const currentUser = currentUserId ? users[currentUserId] : undefined
   const mentionsCurrentUser = isMessageMentioningUser(message, currentUserId, {
     member: currentMember,
     currentUser,
   })
-  const members = useSyncStore((s) => s.members)
 
   const renderedContent = useMemo(
     () =>
@@ -320,7 +449,7 @@ export function MessageRow({
         {showReplyQuote && replyId ? (
           <InlineReplyQuote
             replyId={replyId}
-            messagesById={messagesById}
+            messagesById={replyMessagesById}
             users={users}
             serverId={serverId}
             onJump={onJumpToMessage}
@@ -461,4 +590,4 @@ export function MessageRow({
       {deleteDialog}
     </>
   )
-}
+})

@@ -117,12 +117,46 @@ vi.mock('@syrnike13/ui/primitives/context-menu', () => ({
   }: {
     children: ReactNode
     onClick?: () => void
+    variant?: string
   }) => (
     <button type="button" onClick={onClick}>
       {children}
     </button>
   ),
+  ContextMenuCheckboxItem: ({
+    children,
+    checked,
+    onCheckedChange,
+  }: {
+    children: ReactNode
+    checked?: boolean
+    closeOnClick?: boolean
+    onCheckedChange?: (checked: boolean) => void
+  }) => (
+    <div aria-checked={Boolean(checked)} onClick={() => onCheckedChange?.(!checked)}>
+      {children}
+    </div>
+  ),
+  ContextMenuRadioGroup: ({
+    children,
+  }: {
+    children: ReactNode
+    value?: string
+    onValueChange?: (value: string) => void
+  }) => <div role="group">{children}</div>,
+  ContextMenuRadioItem: ({
+    children,
+  }: {
+    children: ReactNode
+    value?: string
+    closeOnClick?: boolean
+  }) => <div>{children}</div>,
   ContextMenuSeparator: () => null,
+  ContextMenuSub: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  ContextMenuSubContent: ({ children }: { children: ReactNode; className?: string }) => (
+    <div>{children}</div>
+  ),
+  ContextMenuSubTrigger: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   ContextMenuTrigger: ({
     children,
     render,

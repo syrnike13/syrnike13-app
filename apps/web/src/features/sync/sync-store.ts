@@ -73,6 +73,19 @@ function emptyState(): SyncState {
 
 let state = emptyState()
 let currentUserId: string | undefined
+
+/**
+ * Границы кэша сообщений: без них длинная сессия копит историю всех каналов
+ * и память растёт без предела.
+ */
+export const MAX_LIVE_CHANNEL_MESSAGES = 500
+export const MAX_CHANNEL_MESSAGES = 1000
+export const MAX_CACHED_CHANNELS = 15
+export const MAX_CACHED_CHANNELS_HARD = 25
+export const INACTIVE_CHANNEL_MESSAGES = 50
+
+/** Порядок обращений к кэшу сообщений: от самого старого канала к свежему. */
+let messageCacheOrder: string[] = []
 const listeners = new Set<() => void>()
 const voiceCallExpiryTimers: Record<string, Fiber.Fiber<void, never>> = {}
 const GROUP_UNANSWERED_ACTIVE_MS = 10 * 60 * 1000
@@ -112,6 +125,105 @@ function setState(patch: Partial<SyncState>) {
   }
   state = next
   emit()
+}
+
+/**
+ * Оставить только `keep` самых новых сообщений (id — ULID, порядок
+ * лексикографический). `protectedId` — только что записанное сообщение: его
+ * нельзя выбросить, иначе переход по ссылке на старое сообщение или откат
+ * удаления теряли бы цель.
+ */
+function trimChannelMessages(
+  map: Record<string, Message>,
+  keep: number,
+  protectedId?: string,
+): Record<string, Message> {
+  const ids = Object.keys(map)
+  if (ids.length <= keep) return map
+
+  const sorted = [...ids].sort((a, b) => a.localeCompare(b))
+  const kept = sorted.slice(sorted.length - keep)
+  if (
+    protectedId !== undefined &&
+    map[protectedId] !== undefined &&
+    !kept.includes(protectedId)
+  ) {
+    kept.shift()
+    kept.push(protectedId)
+  }
+
+  const next: Record<string, Message> = {}
+  for (const id of kept) {
+    next[id] = map[id]
+  }
+  return next
+}
+
+function forgetMessageCache(channelId: string) {
+  const index = messageCacheOrder.indexOf(channelId)
+  if (index !== -1) messageCacheOrder.splice(index, 1)
+}
+
+/**
+ * LRU по каналам: активный канал не трогаем, неактивные ужимаем до
+ * `INACTIVE_CHANNEL_MESSAGES`, а всё, что старше `MAX_CACHED_CHANNELS_HARD`,
+ * выбрасываем целиком. Свежие сообщения не теряются ни в одном канале.
+ */
+function retainMessages(
+  messages: Record<string, Record<string, Message>>,
+  activeChannelId: string,
+): Record<string, Record<string, Message>> {
+  const cached = Object.keys(messages)
+  const present = new Set(cached)
+
+  for (let index = messageCacheOrder.length - 1; index >= 0; index -= 1) {
+    if (!present.has(messageCacheOrder[index])) {
+      messageCacheOrder.splice(index, 1)
+    }
+  }
+  for (const channelId of cached) {
+    if (!messageCacheOrder.includes(channelId)) {
+      messageCacheOrder.push(channelId)
+    }
+  }
+  const activeIndex = messageCacheOrder.indexOf(activeChannelId)
+  if (activeIndex !== -1) {
+    messageCacheOrder.splice(activeIndex, 1)
+    messageCacheOrder.push(activeChannelId)
+  }
+
+  if (messageCacheOrder.length <= MAX_CACHED_CHANNELS) return messages
+
+  const recent = new Set(messageCacheOrder.slice(-MAX_CACHED_CHANNELS))
+  const alive = new Set(messageCacheOrder.slice(-MAX_CACHED_CHANNELS_HARD))
+
+  let next: Record<string, Record<string, Message>> | null = null
+  const evicted: string[] = []
+
+  for (const channelId of messageCacheOrder) {
+    const map = messages[channelId]
+    if (!map) continue
+
+    if (!alive.has(channelId)) {
+      evicted.push(channelId)
+      continue
+    }
+    if (recent.has(channelId)) continue
+
+    const trimmed = trimChannelMessages(map, INACTIVE_CHANNEL_MESSAGES)
+    if (trimmed === map) continue
+    next ??= { ...messages }
+    next[channelId] = trimmed
+  }
+
+  if (evicted.length === 0) return next ?? messages
+
+  const result = next ?? { ...messages }
+  for (const channelId of evicted) {
+    delete result[channelId]
+    forgetMessageCache(channelId)
+  }
+  return result
 }
 
 function clearVoiceCallExpiryTimer(channelId: string) {
@@ -432,6 +544,7 @@ export const syncStore = {
   reset() {
     clearVoiceCallExpiryTimers()
     currentUserId = undefined
+    messageCacheOrder = []
     state = emptyState()
     emit()
   },
@@ -975,6 +1088,11 @@ export const syncStore = {
     setState({ members })
   },
 
+  /**
+   * Догрузка старой истории. Ужимать её нельзя: курсор `loadOlder` — самый
+   * старый id в ленте, и обрезка только что подгруженной страницы заставила бы
+   * запрашивать её снова. Канал ужимается LRU, когда перестаёт быть активным.
+   */
   prependChannelMessages(channelId: string, messages: Message[]) {
     if (!messages.length) return
     const channelMessages = { ...(state.messages[channelId] ?? {}) }
@@ -982,10 +1100,10 @@ export const syncStore = {
       channelMessages[message._id] = message
     }
     setState({
-      messages: {
-        ...state.messages,
-        [channelId]: channelMessages,
-      },
+      messages: retainMessages(
+        { ...state.messages, [channelId]: channelMessages },
+        channelId,
+      ),
     })
   },
 
@@ -1009,6 +1127,7 @@ export const syncStore = {
       if (serverChannelServerId(channel) === serverId) {
         delete channels[id]
         delete messages[id]
+        forgetMessageCache(id)
         delete unreads[id]
         delete typingUsers[id]
         delete voiceParticipants[id]
@@ -1067,6 +1186,7 @@ export const syncStore = {
     const voiceCalls = { ...state.voiceCalls }
     delete channels[channelId]
     delete messages[channelId]
+    forgetMessageCache(channelId)
     delete unreads[channelId]
     delete typingUsers[channelId]
     delete voiceParticipants[channelId]
@@ -1120,10 +1240,17 @@ export const syncStore = {
 
     setState({
       channels,
-      messages: {
-        ...state.messages,
-        [message.channel]: nextChannelMessages,
-      },
+      messages: retainMessages(
+        {
+          ...state.messages,
+          [message.channel]: trimChannelMessages(
+            nextChannelMessages,
+            MAX_LIVE_CHANNEL_MESSAGES,
+            message._id,
+          ),
+        },
+        message.channel,
+      ),
     })
   },
 
@@ -1203,10 +1330,13 @@ export const syncStore = {
       map[message._id] = message
     }
     setState({
-      messages: {
-        ...state.messages,
-        [channelId]: map,
-      },
+      messages: retainMessages(
+        {
+          ...state.messages,
+          [channelId]: trimChannelMessages(map, MAX_CHANNEL_MESSAGES),
+        },
+        channelId,
+      ),
     })
   },
 

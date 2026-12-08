@@ -2,6 +2,8 @@ import type { Channel } from '@syrnike13/api-types'
 import { Effect } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
 
+import { ApiNetworkError } from '#/lib/api/client'
+
 import { openDirectMessageChannel } from './dm-actions'
 
 describe('dm actions', () => {
@@ -38,5 +40,37 @@ describe('dm actions', () => {
     expect(deps.upsertChannel).toHaveBeenCalledWith(channel)
     expect(deps.setSelectedServerId).toHaveBeenCalledWith(null)
     expect(navigateToChannel).toHaveBeenCalledWith('dm-1')
+  })
+
+  it('reports a failed open through the error sink and keeps failing', async () => {
+    const notifyError = vi.fn()
+    const deps = {
+      openDirectMessage: vi.fn(() =>
+        Effect.fail(new ApiNetworkError('offline')),
+      ),
+      upsertChannel: vi.fn(),
+      setSelectedServerId: vi.fn(),
+      notifyError,
+    }
+    const navigateToChannel = vi.fn(async () => {})
+
+    await expect(
+      Effect.runPromise(
+        openDirectMessageChannel(
+          'token-1',
+          'target-user',
+          navigateToChannel,
+          deps,
+        ),
+      ),
+    ).rejects.toBeInstanceOf(ApiNetworkError)
+
+    // API failures show the localized fallback, never the developer message.
+    expect(notifyError).toHaveBeenCalledTimes(1)
+    const [message] = notifyError.mock.calls[0] ?? []
+    expect(typeof message).toBe('string')
+    expect(message).not.toBe('offline')
+    expect(deps.upsertChannel).not.toHaveBeenCalled()
+    expect(navigateToChannel).not.toHaveBeenCalled()
   })
 })

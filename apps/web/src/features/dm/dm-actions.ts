@@ -1,8 +1,11 @@
 import type { Channel } from '@syrnike13/api-types'
 import { Effect } from 'effect'
+import { toast } from 'sonner'
 
 import { openDirectMessageEffect } from '#/features/api/users-api'
+import { appTranslator } from '#/features/i18n/module-translator'
 import { syncStore } from '#/features/sync/sync-store'
+import { apiErrorMessage } from '#/lib/api/error-message'
 
 type NavigateToDmChannel = (channelId: string) => Promise<void> | void
 
@@ -10,12 +13,17 @@ export type DmActionDeps = {
   openDirectMessage: typeof openDirectMessageEffect
   upsertChannel: (channel: Channel) => void
   setSelectedServerId: (serverId: string | null) => void
+  /** Error-only feedback sink; defaults to the global toast. */
+  notifyError?: (message: string) => void
 }
 
 const defaultDeps: DmActionDeps = {
   openDirectMessage: openDirectMessageEffect,
   upsertChannel: syncStore.upsertChannel,
   setSelectedServerId: syncStore.setSelectedServerId,
+  notifyError: (message) => {
+    toast.error(message)
+  },
 }
 
 const openDirectMessageChannelEffect = Effect.fn('dm.openChannel')(
@@ -41,7 +49,21 @@ const openDirectMessageChannelEffect = Effect.fn('dm.openChannel')(
       return channel
     })
 
-    return yield* action
+    return yield* action.pipe(
+      // The failure still propagates; callers only keep their dialog state.
+      Effect.tapError((error) =>
+        Effect.sync(() => {
+          const notifyError =
+            deps.notifyError ??
+            ((message: string) => {
+              toast.error(message)
+            })
+          notifyError(
+            apiErrorMessage(error, appTranslator('users')('dmOpenError')),
+          )
+        }),
+      ),
+    )
   },
 )
 

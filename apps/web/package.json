@@ -54,7 +54,6 @@
     "emojibase-data": "16.0.3",
     "iconoir-react": "^7.11.0",
     "livekit-client": "^2.15.13",
-    "lucide-react": "^1.27.0",
     "radix-ui": "^1.4.3",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
@@ -65,7 +64,6 @@
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.0.2",
     "tailwindcss": "^4.1.18",
-    "three": "^0.184.0",
     "tw-animate-css": "^1.3.6"
   },
   "devDependencies": {

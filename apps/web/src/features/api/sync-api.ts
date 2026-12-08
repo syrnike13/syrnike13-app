@@ -44,3 +44,38 @@ export function ackChannel(
     signal ? { signal } : undefined,
   )
 }
+
+export const ackServerEffect = Effect.fn('web.sync.ackServer')(
+  function*(token: string, serverId: string) {
+    return yield* apiRequestEffect(`/servers/${serverId}/ack`, Schema.Void, {
+      method: 'PUT',
+      token,
+    })
+  },
+)
+
+export const fetchUserSettingsEffect = Effect.fn('web.sync.fetchUserSettings')(
+  function*(token: string, keys: ReadonlyArray<string>) {
+    return yield* apiRequestEffect(
+      '/sync/settings/fetch',
+      ApiSchema.GetSettingsFetch200,
+      {
+        method: 'POST',
+        token,
+        body: { keys },
+      },
+    )
+  },
+)
+
+export const setUserSettingsEffect = Effect.fn('web.sync.setUserSettings')(
+  function*(token: string, data: Record<string, string>, timestamp?: number) {
+    const query =
+      timestamp !== undefined ? `?timestamp=${Math.trunc(timestamp)}` : ''
+    return yield* apiRequestEffect(`/sync/settings/set${query}`, Schema.Void, {
+      method: 'POST',
+      token,
+      body: data,
+    })
+  },
+)

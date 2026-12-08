@@ -36,6 +36,7 @@ export type SoundEventContext = {
   previousVoiceState?: SoundVoiceMediaState | null
   documentFocused: boolean
   blockedUserIds: ReadonlySet<string>
+  shouldNotifyMessage?: (event: MessageEvent) => boolean
 }
 
 function eventUserId(event: VoiceMembershipEvent) {
@@ -124,6 +125,9 @@ export function soundEventFromGatewayEvent(
       const authorId = typeof event.author === 'string' ? event.author : null
       if (!authorId || authorId === context.currentUserId) return null
       if (context.blockedUserIds.has(authorId)) return null
+      if (context.shouldNotifyMessage && !context.shouldNotifyMessage(event)) {
+        return null
+      }
       if (focusedActiveMessage(event, context)) return null
       return messageMentionsCurrentUser(event, context.currentUserId)
         ? 'message.mention'

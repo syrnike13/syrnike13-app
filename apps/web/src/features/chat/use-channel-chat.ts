@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Message } from '@syrnike13/api-types'
 import { useTranslations } from '@syrnike13/ui/i18n'
 import { Effect } from 'effect'
+import { toast } from 'sonner'
 
 import { useAuth } from '#/features/auth/auth-context'
 import {
@@ -145,7 +146,9 @@ export function useChannelChat({
         ),
         Effect.catch(() =>
           Effect.sync(() => {
+            // Канал мог смениться, пока запрос был в полёте: чужая ошибка не нужна.
             if (activeChannelIdRef.current === requestChannelId) {
+              toast.error(t('messagesLoadError'))
             }
           }),
         ),
@@ -180,6 +183,7 @@ export function useChannelChat({
           Effect.catch(() =>
             Effect.sync(() => {
               syncStore.upsertMessage(message)
+              toast.error(t('deleteMessageError'))
             }),
           ),
         ),
@@ -194,14 +198,12 @@ export function useChannelChat({
       syncStore.patchMessage(channelId, message._id, { pinned: true })
       await Effect.runPromise(
         pinChannelMessageEffect(token, channelId, message._id).pipe(
-          Effect.tap(() =>
-            Effect.sync(() => {}),
-          ),
           Effect.catch(() =>
             Effect.sync(() => {
               syncStore.patchMessage(channelId, message._id, {
                 pinned: message.pinned,
               })
+              toast.error(t('pinMessageError'))
             }),
           ),
         ),
@@ -228,14 +230,12 @@ export function useChannelChat({
       syncStore.patchMessage(channelId, message._id, { pinned: false })
       await Effect.runPromise(
         unpinChannelMessageEffect(token, channelId, message._id).pipe(
-          Effect.tap(() =>
-            Effect.sync(() => {}),
-          ),
           Effect.catch(() =>
             Effect.sync(() => {
               syncStore.patchMessage(channelId, message._id, {
                 pinned: message.pinned,
               })
+              toast.error(t('unpinMessageError'))
             }),
           ),
         ),

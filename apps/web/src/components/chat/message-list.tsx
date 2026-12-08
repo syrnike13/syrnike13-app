@@ -119,6 +119,11 @@ type MessageListBodyProps = MessageListProps & {
   unreadAnchorId: string | null
 }
 
+/**
+ * Оверлей-скроллбар ленты. Геометрия и видимость пишутся прямо в DOM через
+ * ref'ы: React-состояние на каждый scroll-кадр перерисовывало бы всю ленту
+ * (сотни строк и embed-карточек) при 60/120 кадрах в секунду.
+ */
 function ChatScrollbar({
   viewportRef,
   revision,
@@ -128,11 +133,11 @@ function ChatScrollbar({
   revision: number
   trackInsetBottom: number
 }) {
-  const [thumb, setThumb] = useState<{ top: number; height: number } | null>(
-    null,
-  )
-  const [active, setActive] = useState(false)
+  const trackRef = useRef<HTMLDivElement>(null)
+  const thumbRef = useRef<HTMLDivElement>(null)
   const hideTimer = useRef<number | null>(null)
+  const frameRef = useRef<number | null>(null)
+  const thumbHeightRef = useRef(0)
   const drag = useRef<{
     startY: number
     startScrollTop: number
@@ -141,12 +146,15 @@ function ChatScrollbar({
 
   const update = useCallback(() => {
     const viewport = viewportRef.current
-    if (!viewport) return
+    const track = trackRef.current
+    const thumb = thumbRef.current
+    if (!viewport || !track || !thumb) return
 
     const { clientHeight, scrollHeight, scrollTop } = viewport
     const trackHeight = Math.max(0, clientHeight - trackInsetBottom)
     if (scrollHeight <= clientHeight + 1 || trackHeight <= 0) {
-      setThumb(null)
+      track.hidden = true
+      thumbHeightRef.current = 0
       return
     }
 
@@ -156,17 +164,31 @@ function ChatScrollbar({
     )
     const maxTop = Math.max(0, trackHeight - height)
     const offset = scrollHeight - clientHeight
+    const top = offset > 0 ? (scrollTop / offset) * maxTop : 0
 
-    setThumb({
-      top: offset > 0 ? (scrollTop / offset) * maxTop : 0,
-      height,
-    })
+    track.hidden = false
+    thumbHeightRef.current = height
+    thumb.style.height = `${height}px`
+    thumb.style.transform = `translate3d(0, ${top}px, 0)`
   }, [trackInsetBottom, viewportRef])
 
+  const scheduleUpdate = useCallback(() => {
+    if (frameRef.current !== null) return
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = null
+      update()
+    })
+  }, [update])
+
   const show = useCallback(() => {
-    setActive(true)
+    const track = trackRef.current
+    if (track) track.style.opacity = '1'
     if (hideTimer.current !== null) window.clearTimeout(hideTimer.current)
-    hideTimer.current = window.setTimeout(() => setActive(false), 900)
+    hideTimer.current = window.setTimeout(() => {
+      hideTimer.current = null
+      const current = trackRef.current
+      if (current) current.style.opacity = ''
+    }, 900)
   }, [])
 
   useEffect(() => {
@@ -178,7 +200,7 @@ function ChatScrollbar({
     if (!viewport) return
 
     const onScroll = () => {
-      update()
+      scheduleUpdate()
       show()
     }
 
@@ -186,7 +208,7 @@ function ChatScrollbar({
     const observer =
       typeof ResizeObserver === 'undefined'
         ? null
-        : new ResizeObserver(() => update())
+        : new ResizeObserver(() => scheduleUpdate())
     observer?.observe(viewport)
     const content = viewport.firstElementChild
     if (content) observer?.observe(content)
@@ -194,37 +216,35 @@ function ChatScrollbar({
     return () => {
       viewport.removeEventListener('scroll', onScroll)
       observer?.disconnect()
+      if (frameRef.current !== null) {
+        cancelAnimationFrame(frameRef.current)
+        frameRef.current = null
+      }
       if (hideTimer.current !== null) {
         window.clearTimeout(hideTimer.current)
         hideTimer.current = null
       }
     }
-  }, [show, update, viewportRef])
-
-  if (!thumb) return null
+  }, [scheduleUpdate, show, viewportRef])
 
   return (
     <div
-      className={cn(
-        'pointer-events-none absolute top-0 right-0 bottom-(--chat-scrollbar-inset) z-10 w-2 opacity-0 transition-opacity duration-150 group-hover/message-scroller:opacity-100',
-        active && 'opacity-100',
-      )}
+      ref={trackRef}
+      className="pointer-events-none absolute top-0 right-0 bottom-(--chat-scrollbar-inset) z-10 w-2 opacity-0 transition-opacity duration-150 group-hover/message-scroller:opacity-100"
       style={
         {
           '--chat-scrollbar-inset': `${trackInsetBottom}px`,
         } as CSSVars
       }
       aria-hidden="true"
+      data-slot="chat-scrollbar-track"
+      hidden
     >
       {/* eslint-disable-next-line design/no-lookalike -- drag thumb of the custom chat scrollbar */}
       <div
-        className="pointer-events-auto absolute right-0.5 top-(--chat-scroll-thumb-top) h-(--chat-scroll-thumb-height) w-1 cursor-grab rounded-full bg-foreground/25 transition-colors hover:bg-foreground/40 active:cursor-grabbing"
-        style={
-          {
-            '--chat-scroll-thumb-top': `${thumb.top}px`,
-            '--chat-scroll-thumb-height': `${thumb.height}px`,
-          } as CSSVars
-        }
+        ref={thumbRef}
+        data-slot="chat-scrollbar-thumb"
+        className="pointer-events-auto absolute top-0 right-0.5 w-1 cursor-grab rounded-full bg-foreground/25 transition-colors hover:bg-foreground/40 active:cursor-grabbing"
         onPointerDown={(event) => {
           const viewport = viewportRef.current
           if (!viewport) return
@@ -238,7 +258,9 @@ function ChatScrollbar({
               (viewport.scrollHeight - viewport.clientHeight) /
               Math.max(
                 1,
-                viewport.clientHeight - trackInsetBottom - thumb.height,
+                viewport.clientHeight -
+                  trackInsetBottom -
+                  (thumbHeightRef.current || event.currentTarget.offsetHeight),
               ),
           }
           show()
@@ -307,14 +329,6 @@ function MessageListBody({
       }),
     [formatDateLabel, messages, unreadAnchorId],
   )
-
-  const messagesById = useMemo(() => {
-    const map: Record<string, Message> = {}
-    for (const message of messages) {
-      map[message._id] = message
-    }
-    return map
-  }, [messages])
 
   const jumpOffset =
     scrollPaddingBottom != null
@@ -408,26 +422,52 @@ function MessageListBody({
     }
   }, [loadOlderIfNeeded, messages.length])
 
-  const rowProps = {
-    channelId,
-    users,
-    emojis,
-    messagesById,
-    currentUserId,
-    serverId,
-    onJumpToMessage,
-    onReply,
-    onEdit,
-    onDelete,
-    onBlock,
-    onPin,
-    onUnpin,
-    onToggleReaction: onToggleReaction
-      ? (messageId: string, emoji: string, active: boolean) => {
-          void onToggleReaction(messageId, emoji, active)
-        }
-      : undefined,
-  }
+  /**
+   * Стабильные пропсы строк: `MessageRow` мемоизирован, поэтому обёртка над
+   * `onToggleReaction` и сам объект не должны пересоздаваться на каждый рендер.
+   */
+  const toggleReaction = useMemo(
+    () =>
+      onToggleReaction
+        ? (messageId: string, emoji: string, active: boolean) => {
+            void onToggleReaction(messageId, emoji, active)
+          }
+        : undefined,
+    [onToggleReaction],
+  )
+
+  const rowProps = useMemo(
+    () => ({
+      channelId,
+      users,
+      emojis,
+      currentUserId,
+      serverId,
+      onJumpToMessage,
+      onReply,
+      onEdit,
+      onDelete,
+      onBlock,
+      onPin,
+      onUnpin,
+      onToggleReaction: toggleReaction,
+    }),
+    [
+      channelId,
+      currentUserId,
+      emojis,
+      onBlock,
+      onDelete,
+      onEdit,
+      onJumpToMessage,
+      onPin,
+      onReply,
+      onUnpin,
+      serverId,
+      toggleReaction,
+      users,
+    ],
+  )
 
   return (
     <TooltipProvider delay={300}>
@@ -435,6 +475,9 @@ function MessageListBody({
         {/* eslint-disable-next-line design/no-restyle -- the feed hides the native scrollbar and draws its own overlay one */}
         <MessageScrollerViewport
           ref={viewportRef}
+          role="log"
+          aria-live="polite"
+          aria-relevant="additions"
           aria-label={t('messagesLabel')}
           className="chat-feed-scroll"
           onScroll={handleScroll}

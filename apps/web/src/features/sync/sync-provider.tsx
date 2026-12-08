@@ -11,6 +11,7 @@ import { uiFeatureFlags } from '#/lib/ui-feature-flags'
 import { queryKeys } from '#/lib/api/query-keys'
 
 import { useMessageNotifications } from '#/features/notifications/use-message-notifications'
+import { notificationPreferencesStore } from '#/features/notifications/notification-preferences'
 import { closeVoiceCallNotification } from '#/features/notifications/voice-call-notifications'
 import { useEventSounds } from '#/features/sounds/use-event-sounds'
 
@@ -57,6 +58,16 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     activityStore.attach(eventsGateway)
     return () => activityStore.detach()
   }, [])
+
+  useEffect(() => {
+    const token = auth.session?.token
+    notificationPreferencesStore.setSessionToken(token)
+    if (!token) return
+    const fiber = Effect.runFork(notificationPreferencesStore.syncFromServer(token))
+    return () => {
+      Effect.runFork(Fiber.interrupt(fiber))
+    }
+  }, [auth.session?.token])
 
   useEffect(() => {
     syncStore.setCurrentUserId(auth.user?._id)

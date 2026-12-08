@@ -11,6 +11,7 @@ import type { Message } from '@syrnike13/api-types'
 import { useLocale, useTranslations, type Translator } from '@syrnike13/ui/i18n'
 import { useQuery } from '@tanstack/react-query'
 import { Effect } from 'effect'
+import { toast } from 'sonner'
 import { ArrowUpIcon, PlusIcon, XIcon } from '#/components/icons'
 
 import { ComposerAttachmentStrip } from '#/components/chat/composer-attachment-strip'
@@ -524,7 +525,10 @@ export function MessageComposer({
     }
 
     if (isEditing && editingMessage) {
-      if (!content) {
+      // A message that carries attachments stays saveable with an empty text,
+      // the same way `useMessageActions` keeps it editable.
+      const hasAttachments = Boolean(editingMessage.attachments?.length)
+      if (!content && !hasAttachments) {
         return
       }
       if (!onEdit) return
@@ -538,7 +542,8 @@ export function MessageComposer({
           }),
         )
         onCancelAction?.()
-      } catch (error) {
+      } catch {
+        toast.error(t('editError'))
       } finally {
         setSending(false)
         requestAnimationFrame(() => composerRef.current?.focus())
@@ -598,7 +603,8 @@ export function MessageComposer({
           })
         }),
       )
-    } catch (error) {
+    } catch {
+      toast.error(t('sendError'))
     } finally {
       setSending(false)
       requestAnimationFrame(() => composerRef.current?.focus())

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChannelUnreadState, SyncState } from '#/features/sync/types'
 import { ChannelPermission } from '#/features/authorization/authorization'
 
+import type { NotificationPreferences } from './notification-preferences'
 import {
   selectChannelNotificationBadge,
   selectFriendRequestNotificationBadge,
@@ -23,7 +24,7 @@ function user(
     discriminator: '0001',
     relationship,
     online: true,
-  } as User
+  }
 }
 
 function dmChannel(
@@ -37,7 +38,7 @@ function dmChannel(
     active: true,
     recipients: [CURRENT_USER_ID, otherUserId],
     last_message_id: lastMessageId,
-  } as Channel
+  }
 }
 
 function serverChannel(
@@ -51,7 +52,7 @@ function serverChannel(
     server: serverId,
     name: id,
     last_message_id: lastMessageId,
-  } as Channel
+  }
 }
 
 function unread(
@@ -59,6 +60,12 @@ function unread(
   mentions: string[] = [],
 ): ChannelUnreadState {
   return { lastId, mentions }
+}
+
+function preferences(
+  overrides: Partial<NotificationPreferences> = {},
+): NotificationPreferences {
+  return { servers: {}, channels: {}, ...overrides }
 }
 
 function state(overrides: Partial<SyncState> = {}): SyncState {
@@ -112,7 +119,6 @@ describe('notification selectors', () => {
         'friend-b': user('friend-b', 'Friend'),
         'request-a': user('request-a', 'Incoming'),
         'request-b': user('request-b', 'Incoming'),
-        'outgoing-a': user('outgoing-a', 'Outgoing'),
       },
       channels: {
         'dm-unread': dmChannel('dm-unread', 'friend-a', 'message-2'),
@@ -288,5 +294,146 @@ describe('notification selectors', () => {
       hasUnread: true,
       urgent: true,
     })
+  })
+
+  it('hides the unread dot of a muted channel but keeps its mention badge', () => {
+    const channel = serverChannel('muted', 'server-1', 'message-2')
+    const syncState = state({
+      channels: { muted: channel },
+      unreads: { muted: unread('message-1') },
+    })
+
+    expect(
+      selectChannelNotificationBadge(
+        syncState,
+        channel,
+        preferences({ channels: { muted: { muted: true } } }),
+      ),
+    ).toEqual({ count: 0, hasUnread: false, urgent: false })
+
+    const withMentions = state({
+      channels: { muted: channel },
+      unreads: { muted: unread('message-1', ['message-2']) },
+    })
+    expect(
+      selectChannelNotificationBadge(
+        withMentions,
+        channel,
+        preferences({ channels: { muted: { muted: true } } }),
+      ),
+    ).toEqual({ count: 1, hasUnread: true, urgent: true })
+  })
+
+  it('hides mention badges only when the channel level is nothing', () => {
+    const channel = serverChannel('quiet', 'server-1', 'message-2')
+    const syncState = state({
+      channels: { quiet: channel },
+      unreads: { quiet: unread('message-1', ['message-2']) },
+    })
+
+    expect(
+      selectChannelNotificationBadge(
+        syncState,
+        channel,
+        preferences({ channels: { quiet: { level: 'nothing' } } }),
+      ),
+    ).toEqual({ count: 0, hasUnread: false, urgent: false })
+
+    expect(
+      selectChannelNotificationBadge(
+        syncState,
+        channel,
+        preferences({ channels: { quiet: { level: 'mentions' } } }),
+      ),
+    ).toEqual({ count: 1, hasUnread: true, urgent: true })
+  })
+
+  it('drops unread dots of a muted server while keeping direct mentions', () => {
+    const muted = serverChannel('muted', 'server-1', 'message-2')
+    const loud = serverChannel('loud', 'server-1', 'message-2')
+    const syncState = state({
+      authorization: {
+        revision: 1,
+        global: 0,
+        servers: { 'server-1': ChannelPermission.ViewChannel },
+        channels: {
+          muted: ChannelPermission.ViewChannel,
+          loud: ChannelPermission.ViewChannel,
+        },
+        users: {},
+      },
+      servers: {
+        'server-1': {
+          _id: 'server-1',
+          name: 'Server One',
+          owner: CURRENT_USER_ID,
+          channels: ['muted', 'loud'],
+          default_permissions: 0,
+        },
+      },
+      channels: { muted, loud },
+      unreads: {
+        muted: unread('message-1'),
+        loud: unread('message-1'),
+      },
+    })
+
+    expect(
+      selectServerNotificationBadge(
+        syncState,
+        'server-1',
+        CURRENT_USER_ID,
+        preferences({ servers: { 'server-1': { muted: true } } }),
+      ),
+    ).toEqual({ count: 0, hasUnread: false, urgent: false })
+
+    const withMentions = state({
+      ...syncState,
+      unreads: {
+        muted: unread('message-1', ['message-2']),
+        loud: unread('message-1'),
+      },
+    })
+    expect(
+      selectServerNotificationBadge(
+        withMentions,
+        'server-1',
+        CURRENT_USER_ID,
+        preferences({ servers: { 'server-1': { muted: true } } }),
+      ),
+    ).toEqual({ count: 1, hasUnread: true, urgent: true })
+  })
+
+  it('hides server mention badges when the server level is nothing', () => {
+    const channel = serverChannel('quiet', 'server-1', 'message-2')
+    const syncState = state({
+      authorization: {
+        revision: 1,
+        global: 0,
+        servers: { 'server-1': ChannelPermission.ViewChannel },
+        channels: { quiet: ChannelPermission.ViewChannel },
+        users: {},
+      },
+      servers: {
+        'server-1': {
+          _id: 'server-1',
+          name: 'Server One',
+          owner: CURRENT_USER_ID,
+          channels: ['quiet'],
+          default_permissions: 0,
+        },
+      },
+      channels: { quiet: channel },
+      unreads: { quiet: unread('message-1', ['message-2']) },
+    })
+
+    expect(
+      selectServerNotificationBadge(
+        syncState,
+        'server-1',
+        CURRENT_USER_ID,
+        preferences({ servers: { 'server-1': { level: 'nothing' } } }),
+      ),
+    ).toEqual({ count: 0, hasUnread: false, urgent: false })
   })
 })

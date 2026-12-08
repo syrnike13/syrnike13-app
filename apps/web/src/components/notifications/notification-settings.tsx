@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Effect, Fiber } from 'effect'
+import { toast } from 'sonner'
 import { useTranslations } from '@syrnike13/ui/i18n'
 
 import {
@@ -22,6 +23,7 @@ import {
   subscribePushEffect,
   unsubscribePushEffect,
 } from '#/features/api/push-api'
+import { apiErrorMessage } from '#/lib/api/error-message'
 
 function urlBase64ToUint8Array(base64String: string) {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4)
@@ -108,9 +110,14 @@ export function NotificationSettings({
         Effect.tap((result) =>
           Effect.sync(() => {
             setPermission(result)
-            if (result === 'granted') {
-            } else if (result === 'denied') {
+            if (result === 'denied') {
+              toast.error(t('denied'))
             }
+          }),
+        ),
+        Effect.catch(() =>
+          Effect.sync(() => {
+            toast.error(t('denied'))
           }),
         ),
         Effect.ignore,
@@ -134,7 +141,10 @@ export function NotificationSettings({
           yield* Effect.sync(() => {
             setPermission(result)
           })
-          if (result !== 'granted') return
+          if (result !== 'granted') {
+            toast.error(t('denied'))
+            return
+          }
         }
 
         const registration = yield* Effect.tryPromise({
@@ -168,8 +178,9 @@ export function NotificationSettings({
           setPushSubscribed(true)
         })
       }).pipe(
-        Effect.catch(() =>
+        Effect.catch((error) =>
           Effect.sync(() => {
+            toast.error(apiErrorMessage(error, t('pushError')))
           }),
         ),
       ),
@@ -213,8 +224,9 @@ export function NotificationSettings({
           setPushSubscribed(false)
         })
       }).pipe(
-        Effect.catch(() =>
+        Effect.catch((error) =>
           Effect.sync(() => {
+            toast.error(apiErrorMessage(error, t('disableError')))
           }),
         ),
       ),

@@ -4,6 +4,10 @@ import { Effect, Fiber } from 'effect'
 import { fetchSyrnikeConfigEffect } from '#/features/api/config-api'
 import { useAuth } from '#/features/auth/auth-context'
 import { eventsGateway } from '#/features/events/gateway'
+import {
+  notificationPreferencesStore,
+  shouldNotifyForMessage,
+} from '#/features/notifications/notification-preferences'
 import { syncStore } from '#/features/sync/sync-store'
 
 import { playUiSound } from './sound-player'
@@ -79,6 +83,13 @@ export function useEventSounds() {
           ),
           documentFocused: documentFocused(),
           blockedUserIds: blockedUserIds(),
+          shouldNotifyMessage: (messageEvent) =>
+            shouldNotifyForMessage(
+              notificationPreferencesStore.getState(),
+              syncState.channels[messageEvent.channel],
+              messageEvent,
+              auth.user?._id,
+            ),
         })
       for (const soundEvent of soundEvents) playUiSound(soundEvent)
     })

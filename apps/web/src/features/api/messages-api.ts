@@ -143,32 +143,98 @@ export function sendChannelMessage(
   )
 }
 
+export type MessageSearchSort = 'Relevance' | 'Latest' | 'Oldest'
+
+/** Body accepted by both `POST /channels/<id>/search` and `POST /servers/<id>/search`. */
+export type MessageSearchOptions = {
+  query?: string
+  /** User id; the server-wide endpoint is the only one that filters by author. */
+  author?: string
+  has_attachment?: boolean
+  has_link?: boolean
+  limit?: number
+  /** Message id cursor: only messages older than it. */
+  before?: string
+  /** Message id cursor: only messages newer than it. */
+  after?: string
+  sort?: MessageSearchSort
+  include_users?: boolean
+}
+
+export type ServerMessageSearchOptions = MessageSearchOptions & {
+  /** Restrict the server-wide search to a single channel of that server. */
+  channel?: string
+}
+
+function messageSearchBody(options: MessageSearchOptions) {
+  const body: {
+    query?: string
+    author?: string
+    has_attachment?: boolean
+    has_link?: boolean
+    limit?: number
+    before?: string
+    after?: string
+    sort?: MessageSearchSort
+    include_users: boolean
+  } = { include_users: options.include_users ?? true }
+
+  if (options.query) body.query = options.query
+  if (options.author) body.author = options.author
+  if (options.has_attachment) body.has_attachment = true
+  if (options.has_link) body.has_link = true
+  if (options.limit) body.limit = options.limit
+  if (options.before) body.before = options.before
+  if (options.after) body.after = options.after
+  if (options.sort) body.sort = options.sort
+
+  return body
+}
+
 export const searchChannelMessagesEffect = Effect.fn('web.messages.search')(
   function*(
     token: string,
     channelId: string,
-    query: string,
-    limit = 25,
+    options: MessageSearchOptions,
   ) {
-    const body: DataMessageSearch = {
-      query,
-      limit,
-      include_users: true,
-    }
-
     const response = yield* apiRequestEffect(
       `/channels/${channelId}/search`,
       ApiSchema.MessageSearchSearch200,
       {
         method: 'POST',
         token,
-        body,
+        body: messageSearchBody(options),
       },
     )
 
     return normalizeMessagesResponse(response)
   },
 )
+
+export const searchServerMessagesEffect = Effect.fn(
+  'web.messages.searchServer',
+)(function*(
+  token: string,
+  serverId: string,
+  options: ServerMessageSearchOptions,
+) {
+  const body = messageSearchBody(options)
+  const serverBody = options.channel
+    ? { ...body, channel: options.channel }
+    : body
+
+  const response = yield* apiRequestEffect(
+    `/servers/${serverId}/search`,
+    ApiSchema.MessageSearchSearch200,
+    {
+      method: 'POST',
+      token,
+      body: serverBody,
+    },
+  )
+
+  return normalizeMessagesResponse(response)
+})
 
 export const editChannelMessageEffect = Effect.fn('web.messages.edit')(
   function*(
@@ -177,7 +243,10 @@ export const editChannelMessageEffect = Effect.fn('web.messages.edit')(
     messageId: string,
     content: string,
   ) {
-    const body: DataEditMessage = { content: content.trim() }
+    const trimmed = content.trim()
+    // The API rejects an empty string, so clearing the text of a message that
+    // still carries attachments saves it without touching the content.
+    const body: DataEditMessage = trimmed ? { content: trimmed } : {}
 
     return yield* apiRequestEffect(
       `/channels/${channelId}/messages/${messageId}`,

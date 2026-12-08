@@ -1,8 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { syncStore } from '#/features/sync/sync-store'
+import {
+  INACTIVE_CHANNEL_MESSAGES,
+  MAX_CACHED_CHANNELS,
+  MAX_CACHED_CHANNELS_HARD,
+  MAX_CHANNEL_MESSAGES,
+  MAX_LIVE_CHANNEL_MESSAGES,
+  syncStore,
+} from '#/features/sync/sync-store'
 import type { GatewayServerEvent } from '#/features/sync/types'
-import type { Channel } from '@syrnike13/api-types'
+import type { Channel, Message } from '@syrnike13/api-types'
 
 const CHANNEL_ID = '01KT7DEM3B0T4B0BXGBXWDJ6AF'
 const USER_ID = '01KT7DEM3B0T4B0BXGBXWDJ6AD'
@@ -1524,5 +1531,134 @@ describe('syncStore server membership events', () => {
       _id: { server: 'server-1', user: 'user-1' },
       joined_at: '2026-06-16T12:00:00.000Z',
     })
+  })
+})
+
+describe('syncStore bounded message retention', () => {
+  /** Новые id: сортируются после `olderMessageId` и растут вместе с индексом. */
+  function messageId(index: number) {
+    return `01KT7DEM3B0T4B0BXGBXWDJ${index.toString(36).padStart(4, '0').toUpperCase()}`
+  }
+
+  function olderMessageId(index: number) {
+    return `01KT7DEM3B0T4B0BXGBXWDA${index.toString(36).padStart(4, '0').toUpperCase()}`
+  }
+
+  function channelId(index: number) {
+    return `01KT7DEM3B0T4B0BXGBXWDJ${index.toString(36).padStart(2, '0').toUpperCase()}`
+  }
+
+  function message(id: string, channel: string): Message {
+    return { _id: id, channel, author: USER_ID }
+  }
+
+  function messages(channel: string, from: number, count: number) {
+    return Array.from({ length: count }, (_, offset) =>
+      message(messageId(from + offset), channel),
+    )
+  }
+
+  function cachedIds(channel: string) {
+    return Object.keys(syncStore.getState().messages[channel] ?? {}).sort()
+  }
+
+  it('keeps only the newest messages of an oversized snapshot', () => {
+    syncStore.reset()
+    const total = MAX_CHANNEL_MESSAGES + 200
+    syncStore.setChannelMessages(CHANNEL_ID, messages(CHANNEL_ID, 0, total))
+
+    const ids = cachedIds(CHANNEL_ID)
+    expect(ids).toHaveLength(MAX_CHANNEL_MESSAGES)
+    expect(ids[0]).toBe(messageId(total - MAX_CHANNEL_MESSAGES))
+    expect(ids.at(-1)).toBe(messageId(total - 1))
+  })
+
+  it('trims the oldest messages when live appends exceed the live cap', () => {
+    syncStore.reset()
+    syncStore.setChannelMessages(
+      CHANNEL_ID,
+      messages(CHANNEL_ID, 0, MAX_LIVE_CHANNEL_MESSAGES),
+    )
+    syncStore.upsertMessage(
+      message(messageId(MAX_LIVE_CHANNEL_MESSAGES), CHANNEL_ID),
+    )
+
+    const ids = cachedIds(CHANNEL_ID)
+    expect(ids).toHaveLength(MAX_LIVE_CHANNEL_MESSAGES)
+    expect(ids).toContain(messageId(MAX_LIVE_CHANNEL_MESSAGES))
+    expect(ids).not.toContain(messageId(0))
+  })
+
+  it('keeps a message upserted out of order when trimming live appends', () => {
+    syncStore.reset()
+    syncStore.setChannelMessages(
+      CHANNEL_ID,
+      messages(CHANNEL_ID, 0, MAX_LIVE_CHANNEL_MESSAGES),
+    )
+    syncStore.upsertMessage(message(olderMessageId(0), CHANNEL_ID))
+
+    const ids = cachedIds(CHANNEL_ID)
+    expect(ids).toHaveLength(MAX_LIVE_CHANNEL_MESSAGES)
+    expect(ids).toContain(olderMessageId(0))
+  })
+
+  it('keeps prepended history so older pages keep loading', () => {
+    syncStore.reset()
+    syncStore.setChannelMessages(CHANNEL_ID, messages(CHANNEL_ID, 0, 100))
+    syncStore.prependChannelMessages(
+      CHANNEL_ID,
+      Array.from({ length: 100 }, (_, offset) =>
+        message(olderMessageId(offset), CHANNEL_ID),
+      ),
+    )
+
+    const ids = cachedIds(CHANNEL_ID)
+    expect(ids).toHaveLength(200)
+    expect(ids[0]).toBe(olderMessageId(0))
+    expect(ids.at(-1)).toBe(messageId(99))
+  })
+
+  it('trims inactive channels but never their newest messages', () => {
+    syncStore.reset()
+    const total = MAX_CACHED_CHANNELS + 4
+    for (let index = 0; index < total; index += 1) {
+      syncStore.setChannelMessages(
+        channelId(index),
+        messages(channelId(index), 0, 200),
+      )
+    }
+
+    const oldest = cachedIds(channelId(0))
+    expect(oldest).toHaveLength(INACTIVE_CHANNEL_MESSAGES)
+    expect(oldest.at(-1)).toBe(messageId(199))
+    expect(cachedIds(channelId(total - 1))).toHaveLength(200)
+    expect(Object.keys(syncStore.getState().messages)).toHaveLength(total)
+  })
+
+  it('evicts cached channels beyond the hard channel cap', () => {
+    syncStore.reset()
+    const total = MAX_CACHED_CHANNELS_HARD + 5
+    for (let index = 0; index < total; index += 1) {
+      syncStore.setChannelMessages(
+        channelId(index),
+        messages(channelId(index), 0, 5),
+      )
+    }
+
+    const state = syncStore.getState()
+    expect(Object.keys(state.messages)).toHaveLength(MAX_CACHED_CHANNELS_HARD)
+    expect(state.messages[channelId(0)]).toBeUndefined()
+    expect(state.messages[channelId(total - 1)]?.[messageId(4)]).toBeDefined()
+  })
+
+  it('forgets a removed channel from the retention order', () => {
+    syncStore.reset()
+    syncStore.setChannelMessages(CHANNEL_ID, messages(CHANNEL_ID, 0, 10))
+    syncStore.removeChannel(CHANNEL_ID)
+
+    expect(syncStore.getState().messages[CHANNEL_ID]).toBeUndefined()
+
+    syncStore.setChannelMessages(CHANNEL_ID, messages(CHANNEL_ID, 0, 10))
+    expect(cachedIds(CHANNEL_ID)).toHaveLength(10)
   })
 })

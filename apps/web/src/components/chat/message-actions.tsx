@@ -12,6 +12,11 @@ import {
   Trash2Icon,
 } from '#/components/icons'
 
+import {
+  canManageMessages,
+  canPinMessages,
+} from '#/features/authorization/authorization'
+import { useSyncStore } from '#/features/sync/sync-store'
 import { messageDeepLink } from '#/lib/message-link'
 import { writeClipboardTextEffect } from '#/lib/clipboard'
 import type { ReactNode } from 'react'
@@ -57,7 +62,21 @@ export function useMessageActions({
   onUnpin,
 }: UseMessageActionsOptions): MessageActionItem[] {
   const t = useTranslations('chat')
-  const canEdit = own && Boolean(message.content?.trim())
+  const channel = useSyncStore((state) => state.channels[channelId])
+  const server = useSyncStore((state) =>
+    channel?.channel_type === 'TextChannel'
+      ? state.servers[channel.server]
+      : undefined,
+  )
+  // Subscribed so a fresh permission snapshot re-evaluates the menu.
+  useSyncStore((state) => state.authorization)
+  // The backend snapshot is already scoped to the current user, so the member
+  // and user arguments of the helpers stay unused here.
+  const canModerate = canManageMessages(server, channel, undefined, undefined)
+  const canPin = canPinMessages(server, channel, undefined, undefined)
+  /** Own messages stay editable without text: attachments are kept as they are. */
+  const canEdit = own && !message.system
+  const canDelete = own || canModerate
   const hasText = Boolean(message.content?.trim())
   const pinned = Boolean(message.pinned)
   const actions: MessageActionItem[] = [
@@ -95,7 +114,7 @@ export function useMessageActions({
       void copyText(messageDeepLink(channelId, message._id)),
   })
 
-  if (pinned && onUnpin) {
+  if (canPin && pinned && onUnpin) {
     actions.push({
       key: 'unpin',
       label: t('unpin'),
@@ -103,7 +122,7 @@ export function useMessageActions({
       separatorBefore: true,
       onSelect: onUnpin,
     })
-  } else if (!pinned && onPin) {
+  } else if (canPin && !pinned && onPin) {
     actions.push({
       key: 'pin',
       label: t('pin'),
@@ -123,7 +142,7 @@ export function useMessageActions({
     })
   }
 
-  if (own && onDelete) {
+  if (canDelete && onDelete) {
     actions.push({
       key: 'delete',
       label: t('delete'),

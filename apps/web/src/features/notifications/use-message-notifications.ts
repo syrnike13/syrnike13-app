@@ -1,11 +1,17 @@
 import { useEffect } from 'react'
+import { useNavigate } from '@tanstack/react-router'
 import type { Message } from '@syrnike13/api-types'
 import { useTranslations, type Translator } from '@syrnike13/ui/i18n'
 
 import { useAuth } from '#/features/auth/auth-context'
 import { eventsGateway } from '#/features/events/gateway'
+import { useAppRoutePrefix } from '#/features/navigation/route-prefix'
 import { getChannelLabel } from '#/features/sync/channel-label'
 import { syncStore } from '#/features/sync/sync-store'
+import {
+  notificationPreferencesStore,
+  shouldNotifyForMessage,
+} from './notification-preferences'
 
 function canNotify() {
   return (
@@ -48,6 +54,8 @@ export function useMessageNotifications() {
   const t = useTranslations('notifications')
   const tChat = useTranslations('chat')
   const auth = useAuth()
+  const navigate = useNavigate()
+  const prefix = useAppRoutePrefix()
 
   useEffect(() => {
     const unsubscribe = eventsGateway.subscribeServerEvents((event) => {
@@ -56,8 +64,21 @@ export function useMessageNotifications() {
       const message: Message = event
       if (message.author === auth.user?._id) return
 
-      const author = syncStore.getState().users[message.author]
+      const syncState = syncStore.getState()
+      const author = syncState.users[message.author]
       if (author?.relationship === 'Blocked') return
+
+      const channel = syncState.channels[message.channel]
+      if (
+        !shouldNotifyForMessage(
+          notificationPreferencesStore.getState(),
+          channel,
+          message,
+          auth.user?._id,
+        )
+      ) {
+        return
+      }
 
       if (
         document.hasFocus() &&
@@ -79,12 +100,16 @@ export function useMessageNotifications() {
 
       notification.onclick = () => {
         window.focus()
-        window.location.href = `/c/${message.channel}`
+        void navigate({
+          to: `${prefix}/c/$channelId`,
+          params: { channelId: message.channel },
+          search: { m: undefined },
+        })
         notification.close()
       }
     })
     return () => {
       unsubscribe()
     }
-  }, [auth.user?._id, t, tChat])
+  }, [auth.user?._id, navigate, prefix, t, tChat])
 }

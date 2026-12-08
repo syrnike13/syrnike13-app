@@ -2,6 +2,8 @@ import type { User } from '@syrnike13/api-types'
 import { Effect } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
 
+import { ApiError } from '#/lib/api/client'
+
 import {
   acceptIncomingFriendRequest,
   blockIncomingFriendRequest,
@@ -218,6 +220,46 @@ describe('friend actions', () => {
       'user-1',
     )
     expect(deps.upsertUser).toHaveBeenCalledWith(updatedUser)
+  })
+
+  it('reports a failed request through the error sink and keeps failing', async () => {
+    const notifyError = vi.fn()
+    const deps = {
+      ...createDeps({
+        acceptFriendRequest: vi.fn(() => Effect.fail(new Error('offline'))),
+      }),
+      notifyError,
+    }
+
+    await expect(
+      Effect.runPromise(
+        acceptIncomingFriendRequest('token-1', 'user-1', deps),
+      ),
+    ).rejects.toThrow('offline')
+
+    expect(notifyError).toHaveBeenCalledWith('offline')
+    expect(deps.upsertUser).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the localized message for API failures', async () => {
+    const notifyError = vi.fn()
+    const deps = {
+      ...createDeps({
+        sendFriendRequest: vi.fn(() => Effect.fail(new ApiError('boom', 500))),
+      }),
+      notifyError,
+    }
+
+    await expect(
+      Effect.runPromise(
+        sendFriendRequestByUsername('token-1', 'alice#1234', deps),
+      ),
+    ).rejects.toBeInstanceOf(ApiError)
+
+    expect(notifyError).toHaveBeenCalledTimes(1)
+    const [message] = notifyError.mock.calls[0] ?? []
+    expect(typeof message).toBe('string')
+    expect(message).not.toBe('boom')
   })
 
   it('unblocks a user and stores the updated user', async () => {
