@@ -16,6 +16,7 @@ pub mod events;
 mod activities;
 mod database;
 mod drain;
+mod pubsub;
 mod voice;
 mod voice_client;
 mod websocket;

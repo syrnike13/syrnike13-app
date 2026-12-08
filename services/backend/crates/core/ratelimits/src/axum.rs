@@ -10,7 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use syrnike_config::config;
+use syrnike_config::{config, is_trusted_proxy};
 use syrnike_database::{Database, User};
 
 use crate::ratelimiter::{RatelimitInformation, Ratelimiter, RequestKind};
@@ -32,16 +32,38 @@ fn to_ip(parts: &Parts) -> String {
         .unwrap_or_default()
 }
 
+/// Find the actual IP of the client.
+///
+/// `CF-Connecting-IP` is only believed when the TCP peer is a configured
+/// trusted proxy; otherwise the address comes straight from the connection, so
+/// a client cannot choose its own rate-limit bucket.
 async fn to_real_ip(parts: &Parts) -> String {
-    if config().await.api.security.trust_cloudflare {
-        parts
+    let config = config().await;
+    let security = &config.api.security;
+
+    let peer = parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.ip());
+
+    let peer_trusted = peer.is_some_and(|ip| is_trusted_proxy(ip, &security.trusted_proxies));
+
+    if !peer_trusted {
+        return peer.map(|ip| ip.to_string()).unwrap_or_default();
+    }
+
+    if security.trust_cloudflare {
+        if let Some(ip) = parts
             .headers
             .get("CF-Connecting-IP")
-            .map(|x| x.to_str().unwrap().to_string())
-            .unwrap_or_else(|| to_ip(parts))
-    } else {
-        to_ip(parts)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<std::net::IpAddr>().ok())
+        {
+            return ip.to_string();
+        }
     }
+
+    to_ip(parts)
 }
 
 #[async_trait]

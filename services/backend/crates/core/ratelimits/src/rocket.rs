@@ -6,7 +6,7 @@ use rocket::http::{Method, Status};
 use rocket::request::{FromRequest, Outcome};
 use rocket::serde::json::Json;
 use rocket::{Data, Request, Response, State};
-use syrnike_config::config;
+use syrnike_config::{config, is_trusted_proxy};
 
 use revolt_rocket_okapi::r#gen::OpenApiGenerator;
 use revolt_rocket_okapi::request::{OpenApiFromRequest, RequestHeaderInput};
@@ -33,17 +33,51 @@ fn to_ip(request: &'_ rocket::Request<'_>) -> String {
         .unwrap_or_default()
 }
 
-/// Find the actual IP of the client
+/// Find the actual IP of the client.
+///
+/// Forwarding headers are only believed when the TCP peer is a configured
+/// trusted proxy. Otherwise a client can spoof `CF-Connecting-IP` or
+/// `X-Forwarded-For` and pick its own rate-limit bucket, so the address is taken
+/// straight from the connection instead.
 async fn to_real_ip(request: &'_ rocket::Request<'_>) -> String {
-    if config().await.api.security.trust_cloudflare {
-        request
+    let config = config().await;
+    let security = &config.api.security;
+
+    let peer = request.remote().map(|addr| addr.ip());
+    let peer_trusted = peer.is_some_and(|ip| is_trusted_proxy(ip, &security.trusted_proxies));
+
+    if !peer_trusted {
+        if security.trust_cloudflare && security.trusted_proxies.is_empty() {
+            warn_once(
+                "trust_cloudflare is enabled but api.security.trusted_proxies is empty; \
+                 forwarding headers are ignored.",
+            );
+        }
+
+        return peer.map(|ip| ip.to_string()).unwrap_or_default();
+    }
+
+    if security.trust_cloudflare {
+        if let Some(ip) = request
             .headers()
             .get_one("CF-Connecting-IP")
-            .map(|x| x.to_string())
-            .unwrap_or_else(|| to_ip(request))
-    } else {
-        to_ip(request)
+            .and_then(|value| value.trim().parse::<std::net::IpAddr>().ok())
+        {
+            return ip.to_string();
+        }
+
+        warn_once("CF-Connecting-IP is missing or malformed; falling back to X-Forwarded-For.");
     }
+
+    to_ip(request)
+}
+
+/// Log a configuration warning once per process.
+fn warn_once(message: &str) {
+    use std::sync::Once;
+
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| log::warn!("{message}"));
 }
 
 #[async_trait]

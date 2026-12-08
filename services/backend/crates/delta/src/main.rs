@@ -13,7 +13,7 @@ use rocket_cors::{AllowedOrigins, CorsOptions};
 use rocket_prometheus::PrometheusMetrics;
 use std::net::Ipv4Addr;
 use std::str::FromStr;
-use syrnike_config::config;
+use syrnike_config::{config, Settings};
 use syrnike_database::{events::client::EventV1, AMQP};
 use syrnike_ratelimits::rocket as ratelimiter;
 
@@ -21,6 +21,62 @@ use async_std::channel::unbounded;
 use authifier::AuthifierEvent;
 use rocket::data::ToByteUnit;
 use syrnike_database::voice::VoiceClient;
+
+/// Loopback origins on any port.
+///
+/// The Electron build serves the web client from `http://127.0.0.1:<port>` or
+/// `http://localhost:<port>` on a random port, and local development does the
+/// same, so these must stay allowed while everything else is explicit.
+const LOOPBACK_ORIGIN_REGEX: &str = r"^https?://(localhost|127.0.0.1|[::1])(:[0-9]+)?$";
+
+/// Reduce a configured host URL to its origin (`scheme://host[:port]`).
+///
+/// `hosts.api` is a base URL with a path (`http://localhost/api`), which is
+/// not a valid CORS origin; `rocket_cors` rejects it outright.
+fn to_origin(value: &str) -> Option<String> {
+    let value = value.trim().trim_end_matches('/');
+    if value.is_empty() {
+        return None;
+    }
+
+    let (scheme, rest) = value.split_once("://")?;
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty() {
+        return None;
+    }
+
+    Some(format!("{scheme}://{authority}"))
+}
+
+/// Browser origins allowed to call the API.
+///
+/// `AllowedOrigins::All` lets any site read authenticated API responses with a
+/// user's session token, so the list is explicit instead: the configured hosts,
+/// any extra origins from `api.security.cors_allowed_origins`, and loopback.
+fn allowed_origins(config: &Settings) -> AllowedOrigins {
+    let mut sources: Vec<&str> = vec![config.hosts.app.as_str(), config.hosts.api.as_str()];
+
+    if let Some(landing) = config.hosts.landing.as_deref() {
+        sources.push(landing);
+    }
+
+    for origin in &config.api.security.cors_allowed_origins {
+        sources.push(origin.as_str());
+    }
+
+    let mut exact: Vec<String> = sources.into_iter().filter_map(to_origin).collect();
+    exact.sort();
+    exact.dedup();
+
+    if exact.is_empty() {
+        log::warn!(
+            "No API origins are configured; only loopback origins will be accepted. \
+             Set hosts.app or api.security.cors_allowed_origins."
+        );
+    }
+
+    AllowedOrigins::some(&exact, &[LOOPBACK_ORIGIN_REGEX])
+}
 
 pub async fn web() -> Rocket<Build> {
     // Get settings
@@ -60,7 +116,7 @@ pub async fn web() -> Rocket<Build> {
 
     // Configure CORS
     let cors = CorsOptions {
-        allowed_origins: AllowedOrigins::All,
+        allowed_origins: allowed_origins(&config),
         allowed_methods: [
             "Get", "Put", "Post", "Delete", "Options", "Head", "Trace", "Connect", "Patch",
         ]

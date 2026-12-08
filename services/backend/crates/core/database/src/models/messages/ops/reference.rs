@@ -42,6 +42,12 @@ impl AbstractMessages for ReferenceDb {
                     }
                 }
 
+                if let Some(channels) = &query.filter.channels {
+                    if !channels.contains(&message.channel) {
+                        return false;
+                    }
+                }
+
                 if let Some(author) = &query.filter.author {
                     if &message.author != author {
                         return false;
@@ -60,6 +66,28 @@ impl AbstractMessages for ReferenceDb {
 
                 if let Some(pinned) = query.filter.pinned {
                     if message.pinned.unwrap_or_default() == pinned {
+                        return false;
+                    }
+                }
+
+                if let Some(has_attachment) = query.filter.has_attachment {
+                    let carries_attachment = message
+                        .attachments
+                        .as_ref()
+                        .is_some_and(|attachments| !attachments.is_empty());
+
+                    if carries_attachment != has_attachment {
+                        return false;
+                    }
+                }
+
+                if let Some(has_link) = query.filter.has_link {
+                    let contains_link = message.content.as_deref().is_some_and(|content| {
+                        let content = content.to_lowercase();
+                        content.contains("http://") || content.contains("https://")
+                    });
+
+                    if contains_link != has_link {
                         return false;
                     }
                 }

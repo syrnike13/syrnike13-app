@@ -52,6 +52,8 @@ pub async fn search(
         after,
         sort,
         include_users,
+        has_attachment,
+        has_link,
     } = options;
 
     Message::fetch_with_users(
@@ -61,6 +63,8 @@ pub async fn search(
                 channel: Some(channel.id().to_string()),
                 query,
                 pinned,
+                has_attachment,
+                has_link,
                 ..Default::default()
             },
             time_period: MessageTimePeriod::Absolute {

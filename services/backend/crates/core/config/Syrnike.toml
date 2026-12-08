@@ -60,6 +60,14 @@ authifier_shield_key = ""
 voso_legacy_token = ""
 # Whether services are behind the Cloudflare network
 trust_cloudflare = false
+# Peer addresses (exact IPs or CIDR blocks) allowed to set forwarding headers.
+# Leave empty to always take the client IP from the TCP connection: with
+# trust_cloudflare = true and no trusted proxy, CF-Connecting-IP and
+# X-Forwarded-For are ignored instead of being trusted from anyone.
+trusted_proxies = []
+# Extra browser origins allowed to call the API, on top of hosts.app,
+# hosts.api, hosts.landing and loopback origins (used by the desktop build).
+cors_allowed_origins = []
 # easypwned endpoint
 easypwned = ""
 # Tenor API Key

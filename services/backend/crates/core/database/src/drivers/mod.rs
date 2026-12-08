@@ -232,8 +232,17 @@ impl Database {
             };
         }
 
+        // Authifier's Cloudflare resolver reads CF-Connecting-IP from any peer,
+        // so it is only enabled when a trusted proxy is actually configured.
         if config.api.security.trust_cloudflare {
-            auth_config.resolve_ip = ResolveIp::Cloudflare;
+            if config.api.security.trusted_proxies.is_empty() {
+                log::warn!(
+                    "trust_cloudflare is enabled but api.security.trusted_proxies is empty; \
+                     Authifier will not trust CF-Connecting-IP."
+                );
+            } else {
+                auth_config.resolve_ip = ResolveIp::Cloudflare;
+            }
         }
 
         Authifier {

@@ -193,12 +193,21 @@ auto_derived!(
     pub struct MessageFilter {
         /// Parent channel ID
         pub channel: Option<String>,
+        /// Set of parent channel IDs
+        ///
+        /// Used by server-wide search, where a single query spans every channel
+        /// the requesting user is allowed to read. Ignored when `channel` is set.
+        pub channels: Option<Vec<String>>,
         /// Message author ID
         pub author: Option<String>,
         /// Search query
         pub query: Option<String>,
         /// Search for pinned
         pub pinned: Option<bool>,
+        /// Only keep messages that do (or do not) carry at least one attachment
+        pub has_attachment: Option<bool>,
+        /// Only keep messages whose content does (or does not) contain a link
+        pub has_link: Option<bool>,
     }
 
     /// Message Query

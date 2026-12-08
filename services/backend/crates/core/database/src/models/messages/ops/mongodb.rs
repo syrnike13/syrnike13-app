@@ -38,6 +38,12 @@ impl AbstractMessages for MongoDb {
             filter.insert("channel", channel);
         }
 
+        // Server-wide search spans every channel the caller may read, so the
+        // single-channel filter is replaced by an `$in` set.
+        if let Some(channels) = query.filter.channels {
+            filter.insert("channel", doc! { "$in": channels });
+        }
+
         if let Some(author) = query.filter.author {
             filter.insert("author", author);
         }
@@ -58,6 +64,25 @@ impl AbstractMessages for MongoDb {
         if let Some(pinned) = query.filter.pinned {
             filter.insert("pinned", pinned);
         };
+
+        // `attachments` is skipped entirely when a message has none, so the
+        // first element is present exactly for messages that carry attachments.
+        if let Some(has_attachment) = query.filter.has_attachment {
+            filter.insert("attachments.0", doc! { "$exists": has_attachment });
+        }
+
+        if let Some(has_link) = query.filter.has_link {
+            // The inline flag keeps this case-insensitive without `$options`,
+            // which `$not` does not accept. A missing `content` field matches
+            // the negated form, which is what "no link" should return.
+            let pattern = "(?i)https?://";
+
+            if has_link {
+                filter.insert("content", doc! { "$regex": pattern });
+            } else {
+                filter.insert("content", doc! { "$not": doc! { "$regex": pattern } });
+            }
+        }
 
         // 2. Find query limit
         let limit = query.limit.unwrap_or(50);

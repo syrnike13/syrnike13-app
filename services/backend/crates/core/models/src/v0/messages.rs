@@ -350,6 +350,53 @@ auto_derived!(
         pub sort: MessageSort,
         /// Whether to include user (and member, if server channel) objects
         pub include_users: Option<bool>,
+        /// Only return messages that do (or do not) carry an attachment
+        pub has_attachment: Option<bool>,
+        /// Only return messages whose content does (or does not) contain a link
+        pub has_link: Option<bool>,
+    }
+
+    /// Options for searching for messages across an entire server
+    ///
+    /// At least one of `query`, `author`, `has_attachment` or `has_link` must be
+    /// provided, so the route can never be used to dump an entire server.
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct DataServerMessageSearch {
+        /// Full-text search query
+        ///
+        /// See [MongoDB documentation](https://docs.mongodb.com/manual/text-search/#-text-operator) for more information.
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 64)))]
+        pub query: Option<String>,
+        /// Restrict the search to a single channel on the server
+        ///
+        /// The channel is still permission checked; a channel the user cannot
+        /// read is rejected rather than silently skipped.
+        #[cfg_attr(feature = "validator", validate(length(min = 26, max = 26)))]
+        pub channel: Option<String>,
+        /// Only return messages sent by this user
+        #[cfg_attr(feature = "validator", validate(length(min = 26, max = 26)))]
+        pub author: Option<String>,
+        /// Only return messages that do (or do not) carry an attachment
+        pub has_attachment: Option<bool>,
+        /// Only return messages whose content does (or does not) contain a link
+        pub has_link: Option<bool>,
+
+        /// Maximum number of messages to fetch
+        #[cfg_attr(feature = "validator", validate(range(min = 1, max = 100)))]
+        pub limit: Option<i64>,
+        /// Message id before which messages should be fetched
+        #[cfg_attr(feature = "validator", validate(length(min = 26, max = 26)))]
+        pub before: Option<String>,
+        /// Message id after which messages should be fetched
+        #[cfg_attr(feature = "validator", validate(length(min = 26, max = 26)))]
+        pub after: Option<String>,
+        /// Message sort direction
+        ///
+        /// By default, it will be sorted by latest.
+        #[cfg_attr(feature = "serde", serde(default = "MessageSort::default"))]
+        pub sort: MessageSort,
+        /// Whether to include user (and member) objects
+        pub include_users: Option<bool>,
     }
 
     /// Changes to make to message

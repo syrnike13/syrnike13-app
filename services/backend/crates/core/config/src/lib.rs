@@ -52,6 +52,50 @@ macro_rules! report_internal_error {
     };
 }
 
+/// Whether `ip` matches a trusted-proxy entry.
+///
+/// Entries are either an exact address (`10.0.0.5`, `2001:db8::1`) or a CIDR
+/// block (`172.16.0.0/12`). Anything that fails to parse never matches, so a
+/// typo in the configuration fails closed rather than trusting every peer.
+pub fn is_trusted_proxy(ip: std::net::IpAddr, entries: &[String]) -> bool {
+    entries.iter().any(|entry| proxy_entry_matches(ip, entry))
+}
+
+fn proxy_entry_matches(ip: std::net::IpAddr, entry: &str) -> bool {
+    let entry = entry.trim();
+    if entry.is_empty() {
+        return false;
+    }
+
+    let Some((network, bits)) = entry.split_once('/') else {
+        return entry.parse::<std::net::IpAddr>() == Ok(ip);
+    };
+
+    let (Ok(network), Ok(bits)) = (network.parse::<std::net::IpAddr>(), bits.parse::<u32>()) else {
+        return false;
+    };
+
+    match (ip, network) {
+        (std::net::IpAddr::V4(ip), std::net::IpAddr::V4(network)) => {
+            if bits > 32 {
+                return false;
+            }
+
+            let mask = if bits == 0 { 0 } else { u32::MAX << (32 - bits) };
+            u32::from(ip) & mask == u32::from(network) & mask
+        }
+        (std::net::IpAddr::V6(ip), std::net::IpAddr::V6(network)) => {
+            if bits > 128 {
+                return false;
+            }
+
+            let mask = if bits == 0 { 0 } else { u128::MAX << (128 - bits) };
+            u128::from(ip) & mask == u128::from(network) & mask
+        }
+        _ => false,
+    }
+}
+
 /// Paths to search for configuration
 static CONFIG_SEARCH_PATHS: [&str; 3] = [
     // current working directory
@@ -138,6 +182,9 @@ pub struct Hosts {
     pub events: String,
     pub autumn: String,
     pub january: String,
+    /// Landing page origin, when the deployment serves one.
+    #[serde(default)]
+    pub landing: Option<String>,
     /// Activity Origin template; `{id}` is replaced by the application id (ADR-0011).
     pub activities: String,
     pub livekit: HashMap<String, String>,
@@ -203,6 +250,15 @@ pub struct ApiSecurity {
     pub voso_legacy_token: String,
     pub captcha: ApiSecurityCaptcha,
     pub trust_cloudflare: bool,
+    /// Peer addresses (exact IPs or CIDR blocks) whose forwarding headers are
+    /// believed. Forwarding headers from any other peer are ignored, so an
+    /// empty list means client IPs are always taken from the TCP connection.
+    #[serde(default)]
+    pub trusted_proxies: Vec<String>,
+    /// Extra browser origins allowed to call the API, on top of the configured
+    /// hosts and loopback origins used by the desktop build.
+    #[serde(default)]
+    pub cors_allowed_origins: Vec<String>,
     pub easypwned: String,
     pub tenor_key: String,
 }

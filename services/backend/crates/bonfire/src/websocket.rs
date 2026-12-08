@@ -7,19 +7,14 @@ use std::{
 
 use async_tungstenite::WebSocketStream;
 use authifier::AuthifierEvent;
-use fred::{
-    clients::SubscriberClient,
-    error::RedisErrorKind,
-    interfaces::{ClientLike, EventInterface, PubsubInterface},
-    types::{Message, ReconnectPolicy, RedisConfig},
-};
+use fred::types::Message;
 use futures::{
     channel::oneshot,
     join, pin_mut, select,
     stream::{SplitSink, SplitStream},
     FutureExt, SinkExt, StreamExt, TryStreamExt,
 };
-use redis_kiss::{get_connection, AsyncCommands, PayloadType, REDIS_PAYLOAD_TYPE, REDIS_URI};
+use redis_kiss::{get_connection, AsyncCommands, PayloadType, REDIS_PAYLOAD_TYPE};
 use syrnike_config::report_internal_error;
 use syrnike_database::{
     events::{
@@ -33,17 +28,16 @@ use syrnike_presence::{
     create_session, delete_session, has_recent_activity, touch_session, PresenceClientKind,
     SYSTEM_IDLE_AFTER_MS, SYSTEM_IDLE_CHECK_INTERVAL_MS,
 };
-use tokio::sync::broadcast::error::RecvError;
 
 use async_std::{
     net::TcpStream,
     sync::{Mutex, RwLock},
-    task::spawn,
 };
 use sentry::Level;
 use syrnike_result::create_error;
 
 use crate::config::{ProtocolConfiguration, WebsocketHandshakeCallback};
+use crate::pubsub;
 use crate::events::state::{State, SubscriptionStateChange};
 use syrnike_models::v0;
 
@@ -84,7 +78,16 @@ pub async fn client(db: &'static Database, amqp: AMQP, stream: TcpStream, addr: 
 
     // If the user has not provided authentication, request information.
     if config.get_session_token().is_none() {
+        // An unauthenticated socket must not be able to flood us before it has
+        // proven anything, so this loop is bounded as well.
+        let mut attempts = 0usize;
         while let Ok(Some(message)) = read.try_next().await {
+            attempts += 1;
+            if attempts > PRE_AUTH_FRAME_LIMIT {
+                warn!("User {addr:?} exceeded the pre-authentication frame limit, disconnecting.");
+                return;
+            }
+
             if let Ok(ClientMessage::Authenticate { token }) = config.decode(&message) {
                 config.set_session_token(token);
                 break;
@@ -248,101 +251,98 @@ pub async fn client(db: &'static Database, amqp: AMQP, stream: TcpStream, addr: 
     }
 }
 
-/// Events queued for a client that has not read them yet. A client this far
-/// behind is disconnected, as Fred would do once its own small buffer lags.
-const EVENT_QUEUE_CAPACITY: usize = 4096;
+/// Frames an unauthenticated socket may send before it is dropped.
+const PRE_AUTH_FRAME_LIMIT: usize = 32;
 
-/// Redis PubSub connection for one client, with messages already queued.
+/// Frames accepted per sliding window from one authenticated connection.
+const INBOUND_FRAME_LIMIT: u32 = 60;
+/// Length of the sliding window.
+const INBOUND_WINDOW: Duration = Duration::from_secs(10);
+/// Frames dropped over the limit before the connection is closed outright.
+const INBOUND_DROP_LIMIT: u32 = 120;
+
+/// What to do with an inbound frame.
+enum InboundDecision {
+    Allow,
+    Drop,
+    Close,
+}
+
+/// Sliding-window limiter for inbound WebSocket frames.
+///
+/// A gateway socket is cheap to open and expensive to flood, so a connection
+/// that keeps sending past the window is disconnected instead of being served.
+struct InboundRateLimiter {
+    window_start: Instant,
+    frames: u32,
+    dropped: u32,
+}
+
+impl InboundRateLimiter {
+    fn new() -> Self {
+        Self {
+            window_start: Instant::now(),
+            frames: 0,
+            dropped: 0,
+        }
+    }
+
+    fn record(&mut self) -> InboundDecision {
+        let now = Instant::now();
+
+        if now.duration_since(self.window_start) >= INBOUND_WINDOW {
+            self.window_start = now;
+            self.frames = 0;
+            self.dropped = 0;
+        }
+
+        self.frames += 1;
+
+        if self.frames <= INBOUND_FRAME_LIMIT {
+            return InboundDecision::Allow;
+        }
+
+        self.dropped += 1;
+
+        if self.dropped > INBOUND_DROP_LIMIT {
+            InboundDecision::Close
+        } else {
+            InboundDecision::Drop
+        }
+    }
+}
+
+/// This connection's view of the process-wide Redis PubSub multiplexer.
 struct EventSubscription {
-    subscriber: SubscriberClient,
+    connection: u64,
     messages: async_channel::Receiver<Message>,
-    clean_up_r: async_channel::Receiver<()>,
-    /// Dropping this stops the task that queues messages, even when Fred
-    /// never closes its receiver (QUIT fails once Redis is gone).
-    _stop_forwarding: async_channel::Sender<()>,
+    /// Topics this connection currently holds on the shared subscriber.
+    topics: HashSet<String>,
 }
 
 impl EventSubscription {
     async fn quit(self) {
-        report_internal_error!(self.subscriber.quit().await).ok();
+        if let Some(multiplexer) = pubsub::global().await {
+            multiplexer.disconnect(self.connection).await;
+        }
     }
 }
 
-/// Connect to Redis PubSub and subscribe to the client's current topics.
+/// Attach the client to the shared Redis PubSub multiplexer and subscribe it
+/// to its current topics.
 async fn subscribe_events(state: &mut State, addr: SocketAddr) -> Option<EventSubscription> {
-    let syrnike_config = syrnike_config::config().await;
-    let url = syrnike_config
-        .database
-        .redis_pubsub
-        .unwrap_or(REDIS_URI.to_string());
+    let multiplexer = pubsub::global().await?;
+    let connection = multiplexer.attach().await;
 
-    let redis_config = RedisConfig::from_url(&url).unwrap();
-    let mut builder = fred::types::Builder::from_config(redis_config);
-    builder.set_policy(ReconnectPolicy::new_exponential(8, 100, 30_000, 2));
-    let subscriber = report_internal_error!(builder.build_subscriber_client()).ok()?;
-
-    if report_internal_error!(subscriber.init().await).is_err() {
-        return None;
-    }
-
-    // Let Fred automatically re-subscribe to tracked channels on reconnect.
-    subscriber.manage_subscriptions();
-
-    // Handle Redis connection dropping
-    let (clean_up_s, clean_up_r) = async_channel::bounded(1);
-    let clean_up_s = Arc::new(Mutex::new(clean_up_s));
-    subscriber.on_error(move |err| {
-        warn!("Redis subscriber error: {:?}", err);
-        if let RedisErrorKind::Canceled = err.kind() {
-            let clean_up_s = clean_up_s.clone();
-            spawn(async move {
-                clean_up_s.lock().await.send(()).await.ok();
-            });
-        }
-        // Transient errors (IO, timeout) are handled by the reconnect policy.
-
-        Ok(())
-    });
-
-    // Fred's broadcast channel holds only a few messages and reports a lag
-    // once it overflows, so move them into a larger queue right away. The
-    // queue absorbs events while Ready is still being written to the client.
-    let mut message_rx = subscriber.message_rx();
-    let (messages_s, messages) = async_channel::bounded(EVENT_QUEUE_CAPACITY);
-    let (stop_forwarding, stop_forwarding_r) = async_channel::bounded::<()>(1);
-    spawn(async move {
-        loop {
-            let received = select! {
-                received = message_rx.recv().fuse() => received,
-                _ = stop_forwarding_r.recv().fuse() => break,
-            };
-            match received {
-                Ok(message) => match messages_s.try_send(message) {
-                    Ok(()) => {}
-                    Err(async_channel::TrySendError::Full(_)) => {
-                        warn!("{addr:?} fell {EVENT_QUEUE_CAPACITY} events behind, disconnecting.");
-                        break;
-                    }
-                    Err(async_channel::TrySendError::Closed(_)) => break,
-                },
-                Err(err) => {
-                    if !matches!(err, RecvError::Closed) {
-                        warn!("Redis subscriber for {addr:?} stopped receiving: {err:?}");
-                    }
-                    break;
-                }
-            }
-        }
-    });
-
-    let subscription = EventSubscription {
-        subscriber,
-        messages,
-        clean_up_r,
-        _stop_forwarding: stop_forwarding,
+    let mut subscription = EventSubscription {
+        connection: connection.id,
+        messages: connection.messages,
+        topics: HashSet::new(),
     };
 
-    if !apply_subscription_changes(state, &subscription.subscriber, addr).await {
+    // Subscribe before Ready is written so events published while a large
+    // Ready payload is in flight are queued instead of lost.
+    if !apply_subscription_changes(state, &mut subscription, addr).await {
         subscription.quit().await;
         return None;
     }
@@ -350,24 +350,36 @@ async fn subscribe_events(state: &mut State, addr: SocketAddr) -> Option<EventSu
     Some(subscription)
 }
 
-/// Flush queued subscription changes to Redis. Returns false on failure.
+/// Flush queued subscription changes to the shared multiplexer.
+///
+/// Only this connection's topics are touched; a reset no longer clears the
+/// subscriptions of every other client on the shared subscriber.
 async fn apply_subscription_changes(
     state: &mut State,
-    subscriber: &SubscriberClient,
+    subscription: &mut EventSubscription,
     addr: SocketAddr,
 ) -> bool {
+    let Some(multiplexer) = pubsub::global().await else {
+        return false;
+    };
+
     match state.apply_state().await {
         SubscriptionStateChange::Reset => {
-            if report_internal_error!(subscriber.unsubscribe_all().await).is_err() {
-                return false;
-            }
+            let subscribed = state.subscribed.read().await.clone();
 
-            let subscribed = state.subscribed.read().await;
-            for id in subscribed.iter() {
-                if report_internal_error!(subscriber.subscribe(id).await).is_err() {
+            for id in subscription.topics.difference(&subscribed) {
+                if !multiplexer.unsubscribe(subscription.connection, id).await {
                     return false;
                 }
             }
+
+            for id in subscribed.difference(&subscription.topics) {
+                if !multiplexer.subscribe(subscription.connection, id).await {
+                    return false;
+                }
+            }
+
+            subscription.topics = subscribed;
 
             #[cfg(debug_assertions)]
             info!("{addr:?} has reset their subscriptions");
@@ -377,18 +389,22 @@ async fn apply_subscription_changes(
                 #[cfg(debug_assertions)]
                 info!("{addr:?} unsubscribing from {id}");
 
-                if report_internal_error!(subscriber.unsubscribe(id).await).is_err() {
+                if !multiplexer.unsubscribe(subscription.connection, &id).await {
                     return false;
                 }
+
+                subscription.topics.remove(&id);
             }
 
             for id in add {
                 #[cfg(debug_assertions)]
                 info!("{addr:?} subscribing to {id}");
 
-                if report_internal_error!(subscriber.subscribe(id).await).is_err() {
+                if !multiplexer.subscribe(subscription.connection, &id).await {
                     return false;
                 }
+
+                subscription.topics.insert(id);
             }
         }
         SubscriptionStateChange::None => {}
@@ -401,7 +417,7 @@ async fn apply_subscription_changes(
 async fn listener_with_kill_signal(
     db: &'static Database,
     state: &mut State,
-    subscription: EventSubscription,
+    mut subscription: EventSubscription,
     addr: SocketAddr,
     config: &ProtocolConfiguration,
     topic_signal_r: async_channel::Receiver<()>,
@@ -412,7 +428,7 @@ async fn listener_with_kill_signal(
     listener(
         db,
         state,
-        &subscription,
+        &mut subscription,
         addr,
         config,
         topic_signal_r,
@@ -428,7 +444,7 @@ async fn listener_with_kill_signal(
 async fn listener(
     db: &'static Database,
     state: &mut State,
-    subscription: &EventSubscription,
+    subscription: &mut EventSubscription,
     addr: SocketAddr,
     config: &ProtocolConfiguration,
     topic_signal_r: async_channel::Receiver<()>,
@@ -443,14 +459,13 @@ async fn listener(
 
     'out: loop {
         // Check for state changes for subscriptions.
-        if !apply_subscription_changes(state, &subscription.subscriber, addr).await {
+        if !apply_subscription_changes(state, subscription, addr).await {
             break 'out;
         }
 
         let t1 = subscription.messages.recv().fuse();
         let t2 = topic_signal_r.recv().fuse();
         let t3 = kill_signal_r.recv().fuse();
-        let t4 = subscription.clean_up_r.recv().fuse();
         let draining = reconnect_at.is_some() || close_at.is_some();
         let t5 = async {
             if draining {
@@ -471,7 +486,7 @@ async fn listener(
         }
         .fuse();
 
-        pin_mut!(t1, t2, t3, t4, t5, t6);
+        pin_mut!(t1, t2, t3, t5, t6);
 
         select! {
             delay = t5 => {
@@ -487,9 +502,6 @@ async fn listener(
                     break 'out;
                 }
                 close_at = Some(Instant::now() + crate::drain::CLOSE_AFTER_RECONNECT);
-            },
-            _ = t4 => {
-                break 'out;
             },
             _ = t3 => {
                 break 'out;
@@ -634,6 +646,7 @@ async fn worker(
     let mut activity_limits = crate::activities::ActivityRateLimits::default();
     let idle_check_interval = Duration::from_millis(SYSTEM_IDLE_CHECK_INTERVAL_MS);
     let mut next_idle_check = Instant::now() + idle_check_interval;
+    let mut inbound = InboundRateLimiter::new();
 
     loop {
         if Instant::now() >= next_idle_check {
@@ -675,6 +688,20 @@ async fn worker(
                         return;
                     }
                 };
+
+                // A client flooding the socket is dropped rather than served:
+                // every inbound frame costs a decode and potentially a publish.
+                match inbound.record() {
+                    InboundDecision::Allow => {}
+                    InboundDecision::Drop => {
+                        warn!("User {addr:?} exceeded the inbound frame rate limit, dropping frame.");
+                        continue;
+                    }
+                    InboundDecision::Close => {
+                        warn!("User {addr:?} kept exceeding the inbound frame rate limit, disconnecting.");
+                        return;
+                    }
+                }
 
                 let Ok(payload) = config.decode(&msg) else {
                     continue;
