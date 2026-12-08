@@ -228,19 +228,39 @@ func (s *RoomService) RemoveParticipant(ctx context.Context, req *livekit.RoomPa
 		return nil, twirpAuthError(err)
 	}
 
-	if os, ok := s.roomStore.(OSSServiceStore); ok {
-		found, err := os.HasParticipant(ctx, livekit.RoomName(req.Room), livekit.ParticipantIdentity(req.Identity))
+	roomName := livekit.RoomName(req.Room)
+	identity := livekit.ParticipantIdentity(req.Identity)
+
+	os, hasOSSStore := s.roomStore.(OSSServiceStore)
+	if hasOSSStore {
+		found, err := os.HasParticipant(ctx, roomName, identity)
 		if err != nil {
 			return nil, err
 		} else if !found {
 			return nil, ErrParticipantNotFound
 		}
-		if s.clearRoomOfGoneNode(ctx, livekit.RoomName(req.Room)) {
+		if s.clearRoomOfGoneNode(ctx, roomName) {
 			return nil, ErrParticipantNotFound
 		}
 	}
 
-	res, err := s.participantClient.RemoveParticipant(ctx, s.topicFormatter.ParticipantTopic(ctx, livekit.RoomName(req.Room), livekit.ParticipantIdentity(req.Identity)), req)
+	res, err := s.participantClient.RemoveParticipant(ctx, s.topicFormatter.ParticipantTopic(ctx, roomName, identity), req)
+	if err != nil && errors.Is(err, psrpc.ErrNoResponse) && hasOSSStore {
+		if s.clearRoomOfGoneNode(ctx, roomName) {
+			return nil, ErrParticipantNotFound
+		}
+		_, liveErr := s.roomClient.GetParticipant(ctx, s.topicFormatter.RoomTopic(ctx, roomName), req)
+		if errors.Is(liveErr, ErrParticipantNotFound) || errors.Is(liveErr, ErrRoomNotFound) || errors.Is(liveErr, psrpc.ErrNoResponse) {
+			if objStore, ok := s.roomStore.(ObjectStore); ok {
+				if delErr := objStore.DeleteParticipant(ctx, roomName, identity); delErr != nil {
+					logger.Warnw("could not clear stale participant from store", delErr, "room", roomName, "participant", identity)
+				} else {
+					logger.Infow("cleared stale participant from store", "room", roomName, "participant", identity)
+				}
+			}
+			return nil, ErrParticipantNotFound
+		}
+	}
 	RecordResponse(ctx, res)
 	return res, err
 }

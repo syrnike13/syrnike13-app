@@ -189,10 +189,31 @@ impl VoiceClient {
     pub async fn remove_user(&self, node: &str, user_id: &str, channel_id: &str) -> Result<()> {
         let room = self.get_node(node)?;
 
-        room.client
-            .remove_participant(channel_id, user_id)
-            .await
-            .to_internal_error()
+        match async_std::future::timeout(
+            Duration::from_secs(5),
+            room.client.remove_participant(channel_id, user_id),
+        )
+        .await
+        {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(ServiceError::Twirp(TwirpError::Twirp(error))))
+                if error.code == TwirpErrorCode::NOT_FOUND =>
+            {
+                Ok(())
+            }
+            Ok(Err(error)) => {
+                log::warn!(
+                    "Failed to remove LiveKit participant {user_id} from channel {channel_id} on node {node}: {error}"
+                );
+                Err(create_error!(InternalError))
+            }
+            Err(_) => {
+                log::warn!(
+                    "Timed out removing LiveKit participant {user_id} from channel {channel_id} on node {node}"
+                );
+                Err(create_error!(InternalError))
+            }
+        }
     }
 
     pub async fn list_room_participants(

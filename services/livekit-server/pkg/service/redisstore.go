@@ -243,11 +243,6 @@ func (s *RedisStore) ListRooms(_ context.Context, roomNames []livekit.RoomName) 
 }
 
 func (s *RedisStore) DeleteRoom(ctx context.Context, roomName livekit.RoomName) error {
-	_, _, err := s.LoadRoom(ctx, roomName, false)
-	if err == ErrRoomNotFound {
-		return nil
-	}
-
 	pp := s.rc.Pipeline()
 	pp.HDel(s.ctx, RoomsKey, string(roomName))
 	pp.HDel(s.ctx, RoomInternalKey, string(roomName))
@@ -255,7 +250,7 @@ func (s *RedisStore) DeleteRoom(ctx context.Context, roomName livekit.RoomName) 
 	pp.Del(s.ctx, AgentDispatchPrefix+string(roomName))
 	pp.Del(s.ctx, AgentJobPrefix+string(roomName))
 
-	_, err = pp.Exec(s.ctx)
+	_, err := pp.Exec(s.ctx)
 	return err
 }
 

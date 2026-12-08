@@ -17,6 +17,7 @@ package service_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/twitchtv/twirp"
@@ -25,6 +26,7 @@ import (
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/rpc"
 	"github.com/livekit/protocol/rpc/rpcfakes"
+	"github.com/livekit/psrpc"
 
 	"github.com/syrnike13/livekit-server/pkg/config"
 	"github.com/syrnike13/livekit-server/pkg/routing/routingfakes"
@@ -102,6 +104,77 @@ func TestMetaDataLimits(t *testing.T) {
 		})
 
 	}
+}
+
+func TestRemoveParticipantClearsStaleStoreEntry(t *testing.T) {
+	ctx := service.WithGrants(context.Background(), &auth.ClaimGrants{
+		Video: &auth.VideoGrant{
+			Room:      "testroom",
+			RoomAdmin: true,
+		},
+	}, "")
+
+	newSvc := func(roomClient *rpcfakes.FakeTypedRoomClient, participantClient *rpcfakes.FakeTypedParticipantClient) (*service.RoomService, *service.LocalStore) {
+		store := service.NewLocalStore()
+		require.NoError(t, store.StoreRoom(ctx, &livekit.Room{Name: "testroom"}, nil))
+		require.NoError(t, store.StoreParticipant(ctx, "testroom", &livekit.ParticipantInfo{Identity: "zombie"}))
+
+		router := &routingfakes.FakeRouter{}
+		router.GetNodeForRoomReturns(&livekit.Node{
+			Id:    "node-1",
+			Stats: &livekit.NodeStats{UpdatedAt: time.Now().Unix()},
+		}, nil)
+
+		svc, err := service.NewRoomService(
+			config.LimitConfig{},
+			config.APIConfig{ExecutionTimeout: 2},
+			router,
+			&servicefakes.FakeRoomAllocator{},
+			store,
+			nil,
+			rpc.NewTopicFormatter(),
+			roomClient,
+			participantClient,
+		)
+		require.NoError(t, err)
+		return svc, store
+	}
+
+	t.Run("deletes zombie participant from store when absent in live room", func(t *testing.T) {
+		roomClient := &rpcfakes.FakeTypedRoomClient{}
+		roomClient.GetParticipantReturns(nil, service.ErrParticipantNotFound)
+		participantClient := &rpcfakes.FakeTypedParticipantClient{}
+		participantClient.RemoveParticipantReturns(nil, psrpc.ErrNoResponse)
+
+		svc, store := newSvc(roomClient, participantClient)
+		_, err := svc.RemoveParticipant(ctx, &livekit.RoomParticipantIdentity{
+			Room:     "testroom",
+			Identity: "zombie",
+		})
+		require.ErrorIs(t, err, service.ErrParticipantNotFound)
+
+		found, err := store.HasParticipant(ctx, "testroom", "zombie")
+		require.NoError(t, err)
+		require.False(t, found)
+	})
+
+	t.Run("keeps participant in store when live room still reports them", func(t *testing.T) {
+		roomClient := &rpcfakes.FakeTypedRoomClient{}
+		roomClient.GetParticipantReturns(&livekit.ParticipantInfo{Identity: "zombie"}, nil)
+		participantClient := &rpcfakes.FakeTypedParticipantClient{}
+		participantClient.RemoveParticipantReturns(nil, psrpc.ErrNoResponse)
+
+		svc, store := newSvc(roomClient, participantClient)
+		_, err := svc.RemoveParticipant(ctx, &livekit.RoomParticipantIdentity{
+			Room:     "testroom",
+			Identity: "zombie",
+		})
+		require.ErrorIs(t, err, psrpc.ErrNoResponse)
+
+		found, err := store.HasParticipant(ctx, "testroom", "zombie")
+		require.NoError(t, err)
+		require.True(t, found)
+	})
 }
 
 func newTestRoomService(limitConf config.LimitConfig) *TestRoomService {

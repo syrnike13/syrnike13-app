@@ -22,19 +22,25 @@ services:
       test:
         - CMD-SHELL
         - >-
-          mongosh --quiet --eval 'try { rs.status().ok === 1 && db.hello().isWritablePrimary } catch (err) { rs.initiate({_id: "rs0", members: [{_id: 0, host: "database:27017"}]}); false }' | grep -q true
-      interval: 5s
-      timeout: 5s
-      retries: 5
+          mongosh --quiet --eval 'const h = db.hello(); if (h.isWritablePrimary) { quit(0); } try { rs.status(); } catch (err) { if (err.code === 94 || err.codeName === "NotYetInitialized") { rs.initiate({_id: "rs0", members: [{_id: 0, host: "database:27017"}]}); } } quit(1);'
+      interval: 45s
+      start_interval: 5s
+      timeout: 10s
+      retries: 3
       start_period: 30s
 
   redis:
-    image: docker.io/eqalpha/keydb
+    # Pinned: the floating `latest` tag resolved to KeyDB 6.3.4 (amd64). Use
+    # `arm64_v6.3.4` instead on an ARM host; eqalpha publishes no multi-arch
+    # version tag.
+    image: docker.io/eqalpha/keydb:x86_64_v6.3.4@sha256:eceb1806730c7850395b8262300182c2e15a6e5dacbf0b72cbab110518caf43f
+    command: ["keydb-server", "/etc/keydb/keydb.conf", "--save", "", "--appendonly", "no"]
     logging: *json-log-rotation
     restart: always
 
   rabbit:
-    image: docker.io/rabbitmq:4
+    # Pinned from the floating `4` major tag; bump deliberately.
+    image: docker.io/rabbitmq:4.2.9@sha256:0b7d3c89232873db9efac8827086e3a886be3a44e5fd44ad6576988458e1925f
     logging: *json-log-rotation
     restart: always
     environment:

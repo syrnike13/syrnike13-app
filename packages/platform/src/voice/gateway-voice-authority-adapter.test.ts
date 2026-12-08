@@ -76,10 +76,25 @@ const reservation: VoiceReservationRequest = {
 
 describe('GatewayVoiceAuthorityAdapter', () => {
   it.each([
-    { type: 'LiveKitUnavailable', retryable: true },
-    { type: 'Forbidden', retryable: false },
-    { type: undefined, retryable: false },
-  ])('classifies $type authority errors without retrying permission failures', async ({ type, retryable }) => {
+    {
+      type: 'LiveKitUnavailable',
+      retryable: true,
+      code: 'livekit_unavailable',
+      message: 'Voice server is temporarily unavailable. Please try again later.',
+    },
+    {
+      type: 'Forbidden',
+      retryable: false,
+      code: 'voice_authority_rejected',
+      message: 'Voice authority rejected the request',
+    },
+    {
+      type: undefined,
+      retryable: false,
+      code: 'voice_authority_rejected',
+      message: 'Voice authority rejected the request',
+    },
+  ])('classifies $type authority errors without retrying permission failures', async ({ type, retryable, code, message }) => {
     const transport = new FakeTransport()
     const adapter = new GatewayVoiceAuthorityAdapter({ transport })
     const pending = adapter.reserve(reservation, new AbortController().signal)
@@ -89,7 +104,9 @@ describe('GatewayVoiceAuthorityAdapter', () => {
       request: { operation_id: reservation.operationId },
       data: { type },
     })
-    await expect(pending).rejects.toMatchObject({ failure: { retryable, stage: 'voice_authority' } })
+    await expect(pending).rejects.toMatchObject({
+      failure: { code, message, retryable, stage: 'voice_authority' },
+    })
     expect(transport.sent.at(-1)?.message).toMatchObject({ request: {
       mode: 'disconnect', operation_id: reservation.operationId,
     } })

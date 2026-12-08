@@ -586,10 +586,14 @@ export class GatewayVoiceAuthorityAdapter implements VoiceAuthorityAdapter {
   }
 
   private handleError(event: Extract<GatewayEvent, { type: 'Error' }>) {
+    const isLiveKitUnavailable = event.data?.type === 'LiveKitUnavailable'
     const error = authorityError(
-      'voice_authority_rejected',
-      event.data?.message ?? 'Voice authority rejected the request',
-      event.data?.type === 'LiveKitUnavailable',
+      isLiveKitUnavailable ? 'livekit_unavailable' : 'voice_authority_rejected',
+      event.data?.message ??
+        (isLiveKitUnavailable
+          ? 'Voice server is temporarily unavailable. Please try again later.'
+          : 'Voice authority rejected the request'),
+      isLiveKitUnavailable,
     )
     const nonce = event.request?.nonce
     if (nonce) this.finishAck(nonce, Effect.fail(error))

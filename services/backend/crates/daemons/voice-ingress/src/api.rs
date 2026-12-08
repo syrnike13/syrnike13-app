@@ -121,6 +121,32 @@ impl DeferredVideoUnpublish {
     }
 }
 
+fn spawn_background_voice_reconcile(
+    db: &Database,
+    voice_client: &VoiceClient,
+    amqp: &AMQP,
+    node: &str,
+    channel: UserVoiceChannel,
+) {
+    let db = db.clone();
+    let amqp = amqp.clone();
+    let detached = voice_client.detached_node(node).ok();
+    rocket::tokio::spawn(async move {
+        let client = match detached {
+            Some(client) => client,
+            None => VoiceClient::from_syrnike_config().await,
+        };
+        if let Err(error) =
+            reconcile_voice_channel_members_with_call_cleanup(&db, &client, &amqp, &channel).await
+        {
+            log::warn!(
+                "Background voice reconciliation failed for channel {}: {error:?}",
+                channel.id
+            );
+        }
+    });
+}
+
 fn video_resolution_limit_for_track_source(
     limits: &syrnike_config::FeaturesLimits,
     track_source: i32,
@@ -612,8 +638,7 @@ pub async fn ingress(
                 log::debug!(
                     "Ignoring stale participant_left for user {user_id} in channel {channel_id} from LiveKit participant {participant_id}."
                 );
-                reconcile_voice_channel_members_with_call_cleanup(db, voice_client, amqp, &channel)
-                    .await?;
+                spawn_background_voice_reconcile(db, voice_client, amqp, node, channel);
                 return Ok(EmptyResponse);
             };
             publish_authoritative_voice_snapshot(user_id).await?;
@@ -834,8 +859,7 @@ pub async fn ingress(
                 log::debug!(
                     "Ignoring stale room_finished for channel {channel_id} from LiveKit room {room_id}."
                 );
-                reconcile_voice_channel_members_with_call_cleanup(db, voice_client, amqp, &channel)
-                    .await?;
+                spawn_background_voice_reconcile(db, voice_client, amqp, node, channel);
                 return Ok(EmptyResponse);
             };
 
