@@ -24,7 +24,7 @@ std::vector<std::string> vst3ModulePaths();
 // process, since a broken plugin can crash or hang while loading.
 std::vector<Vst3PluginInfo> scanVst3Module(const std::string& path, std::string& error);
 
-enum class Vst3Notice { edited, restart };
+enum class Vst3Notice { edited, latencyChanged, ioChanged, reload };
 
 // One VST 3 audio effect. Everything except process() and latencySamples()
 // runs on the host UI thread, which also owns the module.
@@ -37,6 +37,10 @@ class Vst3Effect final : public AudioEffect {
   ~Vst3Effect() override;
   void process(float* samples, std::size_t count) noexcept override;
   std::uint32_t latencySamples() const noexcept override { return latency_; }
+  // Re-queries IAudioProcessor::getLatencySamples(); returns true if it changed.
+  bool refreshLatency() noexcept;
+  // True if the plugin's main audio bus channel layout no longer matches our buffers.
+  bool ioLayoutChanged() const noexcept;
 
   std::vector<std::uint8_t> saveState();
   // A plugin without an edit controller has no editor to open.

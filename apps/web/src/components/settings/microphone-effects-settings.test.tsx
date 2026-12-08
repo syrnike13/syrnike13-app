@@ -16,21 +16,55 @@ const room: AudioEffectSlot = {
 }
 
 const mocks = vi.hoisted(() => {
+  const baseState = (): AudioEffectsState => ({
+    host: 'running',
+    slots: [],
+    statuses: [],
+    bypassed: false,
+    presets: [],
+    activePresetId: null,
+  })
   const state: { current: AudioEffectsState } = {
-    current: { host: 'running', slots: [], statuses: [] },
+    current: baseState(),
+  }
+  const catalog = {
+    scanning: false,
+    plugins: [
+      {
+        path: 'C:/VST3/Goyo.vst3',
+        classId: 'ABCDEF019182FAEB476F793049637462',
+        name: 'Goyo',
+        vendor: 'Supertone',
+        version: '0.9.4',
+        subCategories: 'Fx|Restoration',
+      },
+    ],
+    failures: [{ path: 'E:/VST3/Broken.vst3', error: 'LoadLibraryW failed' }],
+    scanDirs: ['E:\\VST3'],
+    defaultScanDirs: ['C:\\Program Files\\Common Files\\VST3'],
   }
   const api = {
     getState: vi.fn(async () => state.current),
     setChain: vi.fn(async (slots: readonly AudioEffectSlot[]) => ({ ...state.current, slots })),
     updateSlot: vi.fn(async () => undefined),
+    setBypassed: vi.fn(async (bypassed: boolean) => ({ ...state.current, bypassed })),
+    savePreset: vi.fn(async (name: string) => ({
+      ...state.current,
+      presets: [...state.current.presets, { id: 'preset-1', name, slotCount: state.current.slots.length }],
+      activePresetId: 'preset-1',
+    })),
+    applyPreset: vi.fn(async (presetId: string) => ({ ...state.current, activePresetId: presetId, bypassed: false })),
+    deletePreset: vi.fn(async () => ({ ...state.current, presets: [], activePresetId: null })),
     openEditor: vi.fn(async () => true),
     getStats: vi.fn(async () => ({
       processCpuPercent: 3.2, audioThreadCpuPercent: 2.1, privateMegabytes: 48,
       slots: [{ slotId: 'room-1', averageUs: 850, p99Us: 1200, maxUs: 2400, overDeadline: 2 }],
     })),
     onStateChange: vi.fn(() => () => undefined),
-    getCatalog: vi.fn(async () => ({ scanning: false, plugins: [], failures: [] })),
-    scanPlugins: vi.fn(async () => ({ scanning: false, plugins: [], failures: [] })),
+    getCatalog: vi.fn(async () => catalog),
+    scanPlugins: vi.fn(async () => catalog),
+    addScanDirectory: vi.fn(async () => catalog),
+    removeScanDirectory: vi.fn(async () => catalog),
     onCatalogChange: vi.fn(() => () => undefined),
   }
   return { state, api }
@@ -55,6 +89,9 @@ describe('MicrophoneEffectsSettings', () => {
         { slotId: 'eq-1', state: 'ready', hasEditor: false, latencySamples: 0 },
         { slotId: 'room-1', state: 'ready', hasEditor: true, latencySamples: 480 },
       ],
+      bypassed: false,
+      presets: [],
+      activePresetId: null,
     }
     render(<MicrophoneEffectsSettings />)
     expect(await screen.findByText('Room Verb')).toBeTruthy()
@@ -70,7 +107,7 @@ describe('MicrophoneEffectsSettings', () => {
   })
 
   it('reorders and removes slots through the whole chain', async () => {
-    mocks.state.current = { host: 'running', slots: [eq, room], statuses: [] }
+    mocks.state.current = { host: 'running', slots: [eq, room], statuses: [], bypassed: false, presets: [], activePresetId: null }
     render(<MicrophoneEffectsSettings />)
     await screen.findByText('Room Verb')
     fireEvent.click(screen.getAllByRole('button', { name: /move down|ниже/i })[0]!)
@@ -85,6 +122,9 @@ describe('MicrophoneEffectsSettings', () => {
       host: 'failed',
       slots: [room],
       statuses: [{ slotId: 'room-1', state: 'failed', hasEditor: false, error: 'LoadLibraryW failed' }],
+      bypassed: false,
+      presets: [],
+      activePresetId: null,
     }
     render(<MicrophoneEffectsSettings />)
     expect(await screen.findByText(/LoadLibraryW failed/)).toBeTruthy()
@@ -95,13 +135,16 @@ describe('MicrophoneEffectsSettings', () => {
     mocks.state.current = {
       host: 'running', slots: [room],
       statuses: [{ slotId: 'room-1', state: 'failed', hasEditor: false, crashed: true }],
+      bypassed: false,
+      presets: [],
+      activePresetId: null,
     }
     render(<MicrophoneEffectsSettings />)
     expect(await screen.findByText(/crashed and was switched off|аварийно завершился/i)).toBeTruthy()
   })
 
   it('scans plugins only when the effect list is opened', async () => {
-    mocks.state.current = { host: 'running', slots: [], statuses: [] }
+    mocks.state.current = { host: 'running', slots: [], statuses: [], bypassed: false, presets: [], activePresetId: null }
     render(<MicrophoneEffectsSettings />)
     await screen.findByText(/No effects yet|Эффектов пока нет/i)
     // Listing plugins loads every installed module, so opening the settings
@@ -112,10 +155,48 @@ describe('MicrophoneEffectsSettings', () => {
   })
 
   it('switches a slot off without rebuilding the chain', async () => {
-    mocks.state.current = { host: 'running', slots: [eq], statuses: [] }
+    mocks.state.current = { host: 'running', slots: [eq], statuses: [], bypassed: false, presets: [], activePresetId: null }
     render(<MicrophoneEffectsSettings />)
-    fireEvent.click(await screen.findByRole('switch'))
+    fireEvent.click(await screen.findByRole('switch', { name: /equalizer|эквалайзер/i }))
     expect(mocks.api.updateSlot).toHaveBeenCalledWith({ slotId: 'eq-1', enabled: false })
     expect(mocks.api.setChain).not.toHaveBeenCalled()
+  })
+
+  it('toggles master bypass and saves presets', async () => {
+    mocks.state.current = { host: 'running', slots: [eq], statuses: [], bypassed: false, presets: [], activePresetId: null }
+    render(<MicrophoneEffectsSettings />)
+    fireEvent.click(await screen.findByRole('switch', { name: /all microphone effects|все эффекты микрофона/i }))
+    expect(mocks.api.setBypassed).toHaveBeenCalledWith(true)
+    const input = screen.getByPlaceholderText(/preset name|название пресета/i)
+    fireEvent.change(input, { target: { value: 'Voice Clean' } })
+    fireEvent.click(screen.getByRole('button', { name: /save preset|сохранить пресет/i }))
+    expect(mocks.api.savePreset).toHaveBeenCalledWith('Voice Clean')
+  })
+
+  it('opens the modal plugin picker, filters VST3 plugins and opens the folders dialog', async () => {
+    mocks.state.current = { host: 'running', slots: [eq], statuses: [], bypassed: false, presets: [], activePresetId: null }
+    render(<MicrophoneEffectsSettings />)
+    await screen.findByText(/^(Equalizer|Эквалайзер)$/i)
+
+    // Open B1 modal picker and select Goyo VST3
+    fireEvent.click(screen.getByRole('button', { name: /add effect|добавить эффект/i }))
+    expect(await screen.findByText('Goyo')).toBeTruthy()
+    expect(screen.getByText('Restoration')).toBeTruthy()
+    fireEvent.click(screen.getByText('Goyo'))
+    await waitFor(() => expect(mocks.api.setChain).toHaveBeenCalled())
+    const lastSlots = mocks.api.setChain.mock.calls.at(-1)?.[0] as AudioEffectSlot[]
+    expect(lastSlots.some((slot) => slot.kind === 'vst3' && slot.name === 'Goyo')).toBe(true)
+
+    // Open VST3 folders dialog, verify system + custom dirs and failure list
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: /vst3 folders|папки vst3/i }))
+    expect(await screen.findByText('C:\\Program Files\\Common Files\\VST3')).toBeTruthy()
+    expect(screen.getByText('E:\\VST3')).toBeTruthy()
+    expect(screen.getByText('E:/VST3/Broken.vst3')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /add folder|добавить папку/i }))
+    expect(mocks.api.addScanDirectory).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: /remove folder|удалить папку/i }))
+    expect(mocks.api.removeScanDirectory).toHaveBeenCalledWith('E:\\VST3')
   })
 })

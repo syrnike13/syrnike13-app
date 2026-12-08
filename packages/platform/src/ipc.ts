@@ -77,11 +77,17 @@ export const IPC = {
   audioEffectsGetState: 'syrnike-desktop:audio-effects:get-state',
   audioEffectsSetChain: 'syrnike-desktop:audio-effects:set-chain',
   audioEffectsUpdateSlot: 'syrnike-desktop:audio-effects:update-slot',
+  audioEffectsSetBypassed: 'syrnike-desktop:audio-effects:set-bypassed',
+  audioEffectsSavePreset: 'syrnike-desktop:audio-effects:save-preset',
+  audioEffectsApplyPreset: 'syrnike-desktop:audio-effects:apply-preset',
+  audioEffectsDeletePreset: 'syrnike-desktop:audio-effects:delete-preset',
   audioEffectsOpenEditor: 'syrnike-desktop:audio-effects:open-editor',
   audioEffectsGetStats: 'syrnike-desktop:audio-effects:get-stats',
   audioEffectsStateChanged: 'syrnike-desktop:audio-effects:state-changed',
   audioPluginsGetCatalog: 'syrnike-desktop:audio-plugins:get-catalog',
   audioPluginsScan: 'syrnike-desktop:audio-plugins:scan',
+  audioPluginsAddScanDir: 'syrnike-desktop:audio-plugins:add-scan-dir',
+  audioPluginsRemoveScanDir: 'syrnike-desktop:audio-plugins:remove-scan-dir',
   audioPluginsCatalogChanged: 'syrnike-desktop:audio-plugins:catalog-changed',
 } as const
 

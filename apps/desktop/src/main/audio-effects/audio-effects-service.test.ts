@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -49,7 +49,10 @@ const plugin = (slotId: string): AudioEffectSlot => ({
   name: 'Room', vendor: 'Vendor', mix: 0.5, enabled: true,
 })
 
-function setup(storageDir: string, overrides: { scan?: (args: string[]) => unknown } = {}) {
+function setup(
+  storageDir: string,
+  overrides: { scan?: (args: string[]) => unknown; liveState?: (slotId: string) => string | undefined } = {},
+) {
   const hosts: FakeHost[] = []
   const states: AudioEffectsState[] = []
   const buses: Array<string | null> = []
@@ -59,6 +62,11 @@ function setup(storageDir: string, overrides: { scan?: (args: string[]) => unkno
         const slots = command.slots as Array<{ slotId: string }>
         current.write({ type: 'reply', requestId: command.requestId, ok: true,
           slots: slots.map(slot => ({ slotId: slot.slotId, ok: true, latencySamples: 0, hasEditor: false })) })
+      } else if (command.type === 'getState') {
+        const liveState = overrides.liveState?.(String(command.slotId))
+        current.write(liveState !== undefined
+          ? { type: 'reply', requestId: command.requestId, ok: true, state: liveState }
+          : { type: 'reply', requestId: command.requestId, ok: false })
       } else if (command.type === 'shutdown') {
         current.crash(0)
       }
@@ -87,6 +95,8 @@ function setup(storageDir: string, overrides: { scan?: (args: string[]) => unkno
   service['catalog'] = {
     scanning: false,
     failures: [],
+    scanDirs: [],
+    defaultScanDirs: [],
     plugins: [{ path: 'C:/VST3/Room.vst3', classId: '0123456789ABCDEF0123456789ABCDEF', name: 'Room',
       vendor: 'Vendor', version: '1', subCategories: 'Fx' }],
   }
@@ -126,7 +136,7 @@ describe('AudioEffectsService', () => {
     const setChain = hosts[0]!.commands.find(command => command.type === 'setChain')
     expect((setChain?.slots as AudioEffectSlot[]).map(slot => slot.slotId)).toEqual(['p', 'a'])
     // A plugin already in the chain stays when the list changes around it.
-    service['catalog'] = { scanning: false, plugins: [], failures: [] }
+    service['catalog'] = { scanning: false, plugins: [], failures: [], scanDirs: [], defaultScanDirs: [] }
     expect((await service.setChain([plugin('p')])).slots.map(slot => slot.slotId)).toEqual(['p'])
     await service.dispose()
   })
@@ -256,6 +266,99 @@ describe('AudioEffectsService', () => {
     await service.scanPlugins()
     // Unchanged modules, failed ones included, are not loaded again.
     expect(scans()).toBe(2)
+    await service.dispose()
+  })
+
+  it('hard-bypasses the effect bus without killing the warm host', async () => {
+    const { service, hosts, buses } = setup(storageDir)
+    await service.setChain([builtin('a')])
+    const busId = hosts[0]!.args[1]
+    expect(buses).toEqual([busId])
+
+    const bypassed = service.setBypassed(true)
+    expect(bypassed.bypassed).toBe(true)
+    expect(buses).toEqual([busId, null])
+    expect(hosts[0]!.exitCode).toBeNull()
+
+    const restored = service.toggleBypassed()
+    expect(restored.bypassed).toBe(false)
+    expect(buses).toEqual([busId, null, busId])
+    await service.dispose()
+  })
+
+  it('saves live VST3 states into presets and restores distinct states when switching presets', async () => {
+    let liveChunk = 'U1hWMwFB'
+    const { service, hosts } = setup(storageDir, { liveState: () => liveChunk })
+    await service.setChain([plugin('p')])
+
+    // Save Preset A — pulls liveChunk directly via getState even without an edit event.
+    const savedA = await service.savePreset('Studio A')
+    expect(savedA.presets).toHaveLength(1)
+    expect(savedA.presets[0]).toMatchObject({ name: 'Studio A', slotCount: 1 })
+    expect(savedA.activePresetId).toBe(savedA.presets[0]!.id)
+
+    // Tweak plugin in place (same slotId) and save Preset B.
+    liveChunk = 'U1hWMwFC'
+    const savedB = await service.savePreset('Studio B')
+    expect(savedB.presets).toHaveLength(2)
+
+    // Switch back to Preset A while bypassed: must un-bypass, mint a fresh VST3
+    // slotId so the host reloads the chunk, and send Preset A's saved state.
+    service.setBypassed(true)
+    const applied = await service.applyPreset(savedA.presets[0]!.id)
+    expect(applied.bypassed).toBe(false)
+    expect(applied.activePresetId).toBe(savedA.presets[0]!.id)
+    expect(applied.slots).toHaveLength(1)
+    const appliedSlotId = applied.slots[0]!.slotId
+    expect(appliedSlotId).not.toBe('p')
+    const lastSetChain = hosts[0]!.commands.filter(c => c.type === 'setChain').at(-1)
+    expect(lastSetChain?.slots).toEqual([{ ...plugin(appliedSlotId), state: 'U1hWMwFB' }])
+
+    const deleted = service.deletePreset(savedA.presets[0]!.id)
+    expect(deleted.presets).toHaveLength(1)
+    expect(deleted.activePresetId).toBeNull()
+    await service.dispose()
+  })
+
+  it('persists bypassed flag, presets and custom scan directories across restarts', async () => {
+    const customDir = path.join(storageDir, 'ExtraVST3')
+    await mkdir(customDir, { recursive: true })
+    const first = setup(storageDir, { scan: () => ({ modules: [] }) })
+    await first.service.setChain([builtin('a')])
+    await first.service.savePreset('Clean')
+    first.service.setBypassed(true)
+    await first.service.addScanDirectory(customDir)
+    await first.service.dispose()
+
+    const second = setup(storageDir)
+    await second.service.load()
+    expect(second.service.state().bypassed).toBe(true)
+    expect(second.service.state().presets).toHaveLength(1)
+    expect(second.service.state().presets[0]!.name).toBe('Clean')
+    expect(second.service.getCatalog().scanDirs).toEqual([path.normalize(customDir)])
+    // Restarting while bypassed must keep the bus detached.
+    expect(second.buses).toEqual([])
+    await second.service.dispose()
+  })
+
+  it('scans .vst3 bundles inside user-added directories and removes them cleanly', async () => {
+    const customDir = path.join(storageDir, 'CustomVST3')
+    const bundleDir = path.join(customDir, 'Nested', 'CustomFx.vst3')
+    await mkdir(bundleDir, { recursive: true })
+    const info = { path: bundleDir, classId: 'ABCDEF0123456789ABCDEF0123456789', name: 'CustomFx', vendor: 'Lab', version: '1', subCategories: 'Fx' }
+    const { service } = setup(storageDir, {
+      scan: args => args[0] === '--list-modules'
+        ? { modules: [] }
+        : args[1] === bundleDir ? { plugins: [info] } : { plugins: [] },
+    })
+
+    const added = await service.addScanDirectory(customDir)
+    expect(added.scanDirs).toEqual([path.normalize(customDir)])
+    expect(added.plugins).toEqual([info])
+
+    const removed = await service.removeScanDirectory(customDir)
+    expect(removed.scanDirs).toEqual([])
+    expect(removed.plugins).toEqual([])
     await service.dispose()
   })
 })

@@ -1,7 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import {
+  AUDIO_EFFECTS_MAX_PRESETS,
+  AUDIO_EFFECTS_MAX_SCAN_DIRS,
   AudioEffectChainSchema,
   type AudioEffectSlot,
   type AudioEffectSlotStatus,
@@ -41,10 +44,22 @@ const MAX_STATE_BYTES = 1024 * 1024
 const MAX_CONSECUTIVE_CRASHES = 3
 const STABLE_HOST_MS = 60_000
 
+const StoredPresetSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  slots: AudioEffectChainSchema,
+  states: Schema.Record(Schema.String, Schema.String),
+})
+type StoredPreset = typeof StoredPresetSchema.Type
+
 const StoredChainSchema = Schema.fromJsonString(Schema.Struct({
   version: Schema.Literal(1),
   slots: AudioEffectChainSchema,
   states: Schema.Record(Schema.String, Schema.String),
+  bypassed: Schema.optional(Schema.Boolean),
+  presets: Schema.optional(Schema.Array(StoredPresetSchema)),
+  activePresetId: Schema.optional(Schema.Union([Schema.String, Schema.Null])),
+  scanDirs: Schema.optional(Schema.Array(Schema.String)),
 }))
 
 type StoredModule = {
@@ -69,6 +84,10 @@ export type AudioEffectsServiceOptions = {
 export class AudioEffectsService {
   private slots: AudioEffectSlot[] = []
   private states: Record<string, string> = {}
+  private bypassed = false
+  private presets: StoredPreset[] = []
+  private activePresetId: string | null = null
+  private scanDirs: string[] = []
   private statuses = new Map<string, AudioEffectSlotStatus>()
   private host: PluginHostProcess | null = null
   private hostStatus: AudioEffectsState['host'] = 'idle'
@@ -80,7 +99,13 @@ export class AudioEffectsService {
   private applying: Promise<void> = Promise.resolve()
   private busListeners = new Set<(busId: string | null) => void>()
   private busId: string | null = null
-  private catalog: AudioPluginCatalog = { scanning: false, plugins: [], failures: [] }
+  private catalog: AudioPluginCatalog = {
+    scanning: false,
+    plugins: [],
+    failures: [],
+    scanDirs: [],
+    defaultScanDirs: defaultVst3ScanDirs(),
+  }
   private scanning: Promise<AudioPluginCatalog> | null = null
   private disposed = false
   // Slots whose plugin crashed the host; they stay out of the chain until the
@@ -99,9 +124,14 @@ export class AudioEffectsService {
     if (Option.isSome(stored)) {
       this.slots = [...stored.value.slots]
       this.states = { ...stored.value.states }
+      this.bypassed = stored.value.bypassed ?? false
+      this.presets = [...(stored.value.presets ?? [])].slice(0, AUDIO_EFFECTS_MAX_PRESETS)
+      const storedActive = stored.value.activePresetId ?? null
+      this.activePresetId = storedActive && this.presets.some(preset => preset.id === storedActive) ? storedActive : null
+      this.scanDirs = normalizeScanDirs(stored.value.scanDirs ?? [])
     }
     const modules = await this.readCatalog()
-    this.catalog = projectCatalog(modules, false)
+    this.catalog = projectCatalog(modules, false, this.scanDirs)
     await this.apply()
   }
 
@@ -112,6 +142,13 @@ export class AudioEffectsService {
       statuses: this.slots.map(slot => this.quarantined.has(slot.slotId)
         ? { slotId: slot.slotId, state: 'failed', hasEditor: false, crashed: true }
         : this.statuses.get(slot.slotId) ?? { slotId: slot.slotId, state: 'loading', hasEditor: false }),
+      bypassed: this.bypassed,
+      presets: this.presets.map(preset => ({
+        id: preset.id,
+        name: preset.name,
+        slotCount: preset.slots.length,
+      })),
+      activePresetId: this.activePresetId,
     }
   }
 
@@ -129,6 +166,7 @@ export class AudioEffectsService {
     const slots = requested.filter(slot => slot.kind === 'builtin' || this.isKnownPlugin(slot))
     const ids = new Set(slots.map(slot => slot.slotId))
     this.slots = [...slots]
+    this.activePresetId = null
     for (const id of Object.keys(this.states)) if (!ids.has(id)) delete this.states[id]
     for (const id of [...this.statuses.keys()]) if (!ids.has(id)) this.statuses.delete(id)
     for (const id of [...this.quarantined]) if (!ids.has(id)) this.quarantined.delete(id)
@@ -140,11 +178,138 @@ export class AudioEffectsService {
     return this.state()
   }
 
+  setBypassed(bypassed: boolean): AudioEffectsState {
+    if (this.bypassed === bypassed) return this.state()
+    this.bypassed = bypassed
+    this.schedulePersist()
+    if (bypassed) {
+      // Keep the plugin host warm while the microphone path goes 100% dry.
+      this.setBus(null)
+    } else if (this.host?.alive && this.hostStatus === 'running') {
+      this.setBus(this.host.busId)
+    } else if (this.slots.length > 0) {
+      void this.apply()
+    }
+    const next = this.state()
+    this.options.onState(next)
+    return next
+  }
+
+  toggleBypassed(): AudioEffectsState {
+    return this.setBypassed(!this.bypassed)
+  }
+
+  async savePreset(rawName: string): Promise<AudioEffectsState> {
+    const name = rawName.trim().slice(0, 80)
+    if (!name) return this.state()
+    // Pull live VST3 state from the running host so recent knob tweaks (even
+    // before the 750 ms debounce or from plugins that skip endEdit) are saved.
+    const snapshotStates: Record<string, string> = {}
+    for (const slot of this.slots) {
+      let value = this.states[slot.slotId]
+      if (slot.kind === 'vst3' && this.host?.alive && this.hostStatus === 'running') {
+        const reply = await this.host.request({ type: 'getState', slotId: slot.slotId }).catch(() => null)
+        if (reply?.ok === true && typeof reply.state === 'string' && reply.state.length <= MAX_STATE_BYTES) {
+          value = reply.state
+          this.states[slot.slotId] = value
+        }
+      }
+      if (value) snapshotStates[slot.slotId] = value
+    }
+    const snapshotSlots = this.slots.map(cloneSlot)
+    const existingIndex = this.presets.findIndex(
+      preset => preset.name.toLocaleLowerCase() === name.toLocaleLowerCase(),
+    )
+    if (existingIndex >= 0) {
+      const existing = this.presets[existingIndex]!
+      this.presets = this.presets.map((preset, index) =>
+        index === existingIndex
+          ? { id: existing.id, name, slots: snapshotSlots, states: snapshotStates }
+          : preset,
+      )
+      this.activePresetId = existing.id
+    } else {
+      if (this.presets.length >= AUDIO_EFFECTS_MAX_PRESETS) return this.state()
+      const id = randomUUID()
+      this.presets = [...this.presets, { id, name, slots: snapshotSlots, states: snapshotStates }]
+      this.activePresetId = id
+    }
+    this.schedulePersist()
+    const next = this.state()
+    this.options.onState(next)
+    return next
+  }
+
+  async applyPreset(presetId: string): Promise<AudioEffectsState> {
+    const preset = this.presets.find(item => item.id === presetId)
+    if (!preset) return this.state()
+    // Assign fresh slotIds for VST3 slots so the plugin host always loads the
+    // preset's saved state chunk even when two presets share the same plugin.
+    const nextStates: Record<string, string> = {}
+    const nextSlots = preset.slots.map(slot => {
+      const cloned = cloneSlot(slot)
+      if (cloned.kind === 'vst3') {
+        const freshId = randomUUID()
+        const saved = preset.states[slot.slotId]
+        if (saved) nextStates[freshId] = saved
+        return { ...cloned, slotId: freshId }
+      }
+      return cloned
+    })
+    this.slots = nextSlots
+    this.states = nextStates
+    this.activePresetId = preset.id
+    this.bypassed = false
+    this.statuses.clear()
+    this.quarantined.clear()
+    this.oversizedStates.clear()
+    this.crashes = 0
+    this.schedulePersist()
+    await this.apply()
+    return this.state()
+  }
+
+  deletePreset(presetId: string): AudioEffectsState {
+    if (!this.presets.some(item => item.id === presetId)) return this.state()
+    this.presets = this.presets.filter(item => item.id !== presetId)
+    if (this.activePresetId === presetId) this.activePresetId = null
+    this.schedulePersist()
+    const next = this.state()
+    this.options.onState(next)
+    return next
+  }
+
+  async addScanDirectory(rawDir: string): Promise<AudioPluginCatalog> {
+    const normalized = path.normalize(rawDir.trim())
+    if (!normalized) return this.catalog
+    const key = normalized.toLowerCase()
+    const alreadyExists = [...defaultVst3ScanDirs(), ...this.scanDirs]
+      .some(dir => path.normalize(dir).toLowerCase() === key)
+    if (!alreadyExists && this.scanDirs.length < AUDIO_EFFECTS_MAX_SCAN_DIRS) {
+      this.scanDirs = [...this.scanDirs, normalized]
+      this.schedulePersist()
+    }
+    if (this.scanning) await this.scanning.catch(() => undefined)
+    return this.scanPlugins()
+  }
+
+  async removeScanDirectory(rawDir: string): Promise<AudioPluginCatalog> {
+    const key = path.normalize(rawDir.trim()).toLowerCase()
+    const next = this.scanDirs.filter(dir => path.normalize(dir).toLowerCase() !== key)
+    if (next.length !== this.scanDirs.length) {
+      this.scanDirs = next
+      this.schedulePersist()
+    }
+    if (this.scanning) await this.scanning.catch(() => undefined)
+    return this.scanPlugins()
+  }
+
   private isKnownPlugin(slot: { path: string, classId: string }): boolean {
     const matches = (value: { path: string, classId: string }) =>
       value.path === slot.path && value.classId === slot.classId
     return this.catalog.plugins.some(matches)
       || this.slots.some(value => value.kind === 'vst3' && matches(value))
+      || this.presets.some(preset => preset.slots.some(value => value.kind === 'vst3' && matches(value)))
   }
 
   updateSlot(update: AudioEffectSlotUpdate): void {
@@ -274,7 +439,7 @@ export class AudioEffectsService {
             error: typeof status.error === 'string' ? status.error : undefined })
     }
     this.hostStatus = 'running'
-    this.setBus(host.busId)
+    this.setBus(this.bypassed ? null : host.busId)
     this.options.onState(this.state())
   }
 
@@ -393,7 +558,15 @@ export class AudioEffectsService {
   }
 
   private persist() {
-    const content = JSON.stringify({ version: 1, slots: this.slots, states: this.states })
+    const content = JSON.stringify({
+      version: 1,
+      slots: this.slots,
+      states: this.states,
+      bypassed: this.bypassed,
+      presets: this.presets,
+      activePresetId: this.activePresetId,
+      scanDirs: this.scanDirs,
+    })
     this.writes = this.writes
       .then(() => writeAtomically(path.join(this.options.storageDir, CHAIN_FILE), content))
       .catch(error => console.error('[audio-effects] failed to save the effect chain', error))
@@ -413,13 +586,22 @@ export class AudioEffectsService {
   private async scan(): Promise<AudioPluginCatalog> {
     const executable = this.options.executablePath()
     if (!executable) return this.catalog
-    this.catalog = { ...this.catalog, scanning: true }
+    this.catalog = { ...this.catalog, scanning: true, scanDirs: [...this.scanDirs], defaultScanDirs: defaultVst3ScanDirs() }
     this.options.onCatalog(this.catalog)
     const cached = new Map((await this.readCatalog()).map(module => [module.path, module]))
     const listed = await runPluginHostOnce(executable, ['--list-modules'], SCAN_TIMEOUT_MS, this.options.spawnHost)
-    const paths = Array.isArray(listed?.modules)
+    const defaultPaths = Array.isArray(listed?.modules)
       ? listed.modules.filter((value): value is string => typeof value === 'string')
       : []
+    const customPaths = (await Promise.all(this.scanDirs.map(dir => collectVst3ModulesInDir(dir)))).flat()
+    const seen = new Set<string>()
+    const paths: string[] = []
+    for (const candidate of [...defaultPaths, ...customPaths]) {
+      const key = path.normalize(candidate).toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      paths.push(candidate)
+    }
     const modules: StoredModule[] = []
     let next = 0
     const worker = async () => {
@@ -446,7 +628,7 @@ export class AudioEffectsService {
     modules.sort((a, b) => a.path.localeCompare(b.path))
     await writeAtomically(path.join(this.options.storageDir, CATALOG_FILE), JSON.stringify({ version: 1, modules }))
       .catch(error => console.error('[audio-effects] failed to save the plugin catalog', error))
-    this.catalog = projectCatalog(modules, false)
+    this.catalog = projectCatalog(modules, false, this.scanDirs)
     this.options.onCatalog(this.catalog)
     return this.catalog
   }
@@ -465,13 +647,69 @@ function pick(update: AudioEffectSlotUpdate) {
   }
 }
 
-function projectCatalog(modules: readonly StoredModule[], scanning: boolean): AudioPluginCatalog {
+function projectCatalog(
+  modules: readonly StoredModule[],
+  scanning: boolean,
+  scanDirs: readonly string[],
+): AudioPluginCatalog {
   return {
     scanning,
     plugins: modules.flatMap(module => module.plugins)
       .sort((a, b) => a.name.localeCompare(b.name) || a.vendor.localeCompare(b.vendor)),
     failures: modules.flatMap(module => module.error ? [{ path: module.path, error: module.error }] : []),
+    scanDirs: [...scanDirs],
+    defaultScanDirs: defaultVst3ScanDirs(),
   }
+}
+
+function defaultVst3ScanDirs(): string[] {
+  const dirs: string[] = []
+  const commonProgramFiles = process.env.COMMONPROGRAMFILES || 'C:\\Program Files\\Common Files'
+  dirs.push(path.join(commonProgramFiles, 'VST3'))
+  if (process.env.LOCALAPPDATA) {
+    dirs.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'Common', 'VST3'))
+  }
+  return dirs
+}
+
+function normalizeScanDirs(dirs: readonly string[]): string[] {
+  const defaults = new Set(defaultVst3ScanDirs().map(dir => path.normalize(dir).toLowerCase()))
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of dirs) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const normalized = path.normalize(trimmed)
+    const key = normalized.toLowerCase()
+    if (defaults.has(key) || seen.has(key)) continue
+    seen.add(key)
+    out.push(normalized)
+    if (out.length >= AUDIO_EFFECTS_MAX_SCAN_DIRS) break
+  }
+  return out
+}
+
+async function collectVst3ModulesInDir(dir: string, depth = 0): Promise<string[]> {
+  if (depth > 5) return []
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+  const found: string[] = []
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name)
+    if (entry.name.toLowerCase().endsWith('.vst3')) {
+      found.push(full)
+      continue
+    }
+    if (entry.isDirectory()) {
+      found.push(...await collectVst3ModulesInDir(full, depth + 1))
+    }
+  }
+  return found
+}
+
+function cloneSlot(slot: AudioEffectSlot): AudioEffectSlot {
+  return slot.kind === 'builtin'
+    ? { ...slot, params: { ...slot.params } }
+    : { ...slot }
 }
 
 function isPluginInfo(value: unknown): value is AudioPluginInfo {

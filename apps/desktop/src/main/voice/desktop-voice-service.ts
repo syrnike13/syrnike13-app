@@ -413,7 +413,8 @@ export class DesktopVoiceService {
       | 'push-to-talk'
       | 'push-to-mute'
       | 'priority-push-to-talk'
-      | 'toggle-vad',
+      | 'toggle-vad'
+      | 'toggle-audio-effects',
     phase: 'pressed' | 'released',
   ) {
     logNativeVoiceDiagnostic('hotkey', { action, phase })

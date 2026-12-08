@@ -125,6 +125,7 @@ export { getCapabilities, type PlatformCapabilities } from './capabilities'
 export type {
   AudioEffectBuiltinKind,
   AudioEffectParameterDefinition,
+  AudioEffectPresetSummary,
   AudioEffectSlot,
   AudioEffectSlotStatus,
   AudioEffectSlotUpdate,
@@ -137,8 +138,13 @@ export type {
 export {
   AUDIO_EFFECT_BUILTIN_KINDS,
   AUDIO_EFFECT_BUILTINS,
+  AUDIO_EFFECTS_MAX_PRESETS,
+  AUDIO_EFFECTS_MAX_SCAN_DIRS,
   AUDIO_EFFECTS_MAX_SLOTS,
   AudioEffectChainSchema,
+  AudioEffectPresetNameSchema,
+  AudioEffectPresetSummarySchema,
+  AudioEffectScanDirSchema,
   AudioEffectSlotSchema,
   AudioEffectSlotStatusSchema,
   AudioEffectSlotUpdateSchema,

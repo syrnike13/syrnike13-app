@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { Effect } from 'effect'
 import { useTranslations } from '@syrnike13/ui/i18n'
@@ -11,10 +11,21 @@ import {
   VideoOffIcon,
 } from '#/components/icons'
 
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@syrnike13/ui/primitives/popover'
 import { Spinner } from '@syrnike13/ui/primitives/spinner'
 import { TooltipProvider } from '@syrnike13/ui/primitives/tooltip'
 import { VoiceControlTooltip } from '#/components/voice/voice-control-tooltip'
 import { CameraDevicePickerAnchor } from '#/components/voice/voice-camera-split-control'
+import {
+  effectsSummaryLabel,
+  isEffectsChainActive,
+  VoiceEffectsQuickMenuContent,
+} from '#/components/voice/voice-effects-quick-menu'
+import { useAudioEffects } from '#/features/voice/use-audio-effects'
 import { useVoiceMedia } from '#/features/voice/voice-media-context'
 import { useVoiceSession } from '#/features/voice/voice-session-context'
 import { useVoiceStage } from '#/features/voice/voice-stage-context'
@@ -106,6 +117,64 @@ function PanelMediaButtonSoon({
         {children}
       </button>
     </VoiceControlTooltip>
+  )
+}
+
+function PanelMediaEffectsButton() {
+  const t = useTranslations('voice')
+  const effects = useAudioEffects({ pollStats: false, loadCatalog: false })
+  const [open, setOpen] = useState(false)
+
+  if (!uiFeatureFlags.microphoneEffects || !effects.available) {
+    return (
+      <PanelMediaButtonSoon title={t('actions.soundboard')}>
+        <SoundboardIcon className="size-4.5" />
+      </PanelMediaButtonSoon>
+    )
+  }
+
+  const active = isEffectsChainActive(effects.state)
+  const title = `${t('actions.effects')} (${effectsSummaryLabel(effects.state, t)})`
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <VoiceControlTooltip title={title} wrapperClassName="flex min-w-0 flex-1">
+        <PopoverTrigger
+          render={
+            <button
+              type="button"
+              aria-label={t('actions.effects')}
+              aria-pressed={active}
+              className={cn(
+                panelMediaButtonBaseClass,
+                active
+                  ? panelMediaButtonActiveClass
+                  : panelMediaButtonIdleClass,
+              )}
+            />
+          }
+        >
+          <SoundboardIcon className="size-4.5" />
+        </PopoverTrigger>
+      </VoiceControlTooltip>
+      <PopoverContent
+        side="top"
+        align="end"
+        sideOffset={8}
+        className="w-72"
+      >
+        <VoiceEffectsQuickMenuContent
+          state={effects.state}
+          onSetBypassed={effects.setBypassed}
+          onUpdateSlot={effects.updateSlot}
+          onOpenEditor={effects.openEditor}
+          onApplyPreset={effects.applyPreset}
+          onSavePreset={effects.savePreset}
+          allowSavePreset
+          onClose={() => setOpen(false)}
+        />
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -226,9 +295,7 @@ export function VoicePanelMediaBar() {
           </PanelMediaButton>
         ) : null}
 
-        <PanelMediaButtonSoon title={t('actions.soundboard')}>
-          <SoundboardIcon className="size-4.5" />
-        </PanelMediaButtonSoon>
+        <PanelMediaEffectsButton />
       </div>
     </TooltipProvider>
   )

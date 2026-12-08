@@ -49,7 +49,7 @@ std::uint64_t EffectLoad::Snapshot::percentileNs(double fraction) const noexcept
   return kBuckets * kBucketNs;
 }
 
-EffectSlot::EffectSlot(std::unique_ptr<AudioEffect> effect, float mix, bool enabled, std::string label)
+EffectSlot::EffectSlot(std::shared_ptr<AudioEffect> effect, float mix, bool enabled, std::string label)
     : effect_(std::move(effect)), target_mix_(clampMix(mix)), enabled_(enabled), label_(std::move(label)) {
   if (!effect_) throw std::invalid_argument("Effect slot requires an effect");
   latency_ = effect_->latencySamples();

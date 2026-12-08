@@ -52,6 +52,9 @@ constexpr std::size_t kMaximumLine = 16 * 1024 * 1024;
 constexpr std::size_t kMaximumSlots = 16;
 constexpr UINT kInputMessage = WM_APP + 1;
 constexpr auto kStateDebounce = std::chrono::milliseconds{750};
+constexpr auto kReloadCooldown = std::chrono::seconds{2};
+constexpr auto kReloadStabilityWindow = std::chrono::seconds{15};
+constexpr std::uint32_t kMaxRapidReloads = 2;
 
 std::string narrow(const wchar_t* value) {
   const int size = WideCharToMultiByte(CP_UTF8, 0, value, -1, nullptr, 0, nullptr, nullptr);
@@ -155,7 +158,9 @@ int scan(Output& output, const std::string& path) {
 // realtime thread; the control thread consumes them in tick().
 struct SlotSignals {
   std::atomic<bool> edited{false};
-  std::atomic<bool> restart{false};
+  std::atomic<bool> latency_changed{false};
+  std::atomic<bool> io_changed{false};
+  std::atomic<bool> reload{false};
 };
 
 struct SlotRecord {
@@ -163,10 +168,14 @@ struct SlotRecord {
   std::string kind;      // "builtin" or "vst3"
   std::string identity;  // builtin kind, or path + class id
   std::string name;
+  std::string editor_title;
+  HWND editor_owner = nullptr;
   std::shared_ptr<EffectSlot> slot;
   BuiltinEffect* builtin = nullptr;
   Vst3Effect* vst = nullptr;
   std::optional<Clock::time_point> state_due;
+  std::optional<Clock::time_point> last_reload;
+  std::uint32_t rapid_reloads = 0;
   std::shared_ptr<SlotSignals> signals = std::make_shared<SlotSignals>();
 };
 
@@ -257,8 +266,12 @@ class Host {
     // Plugins may call the component handler from any thread, the realtime
     // one included; only raise flags here.
     return [signals = std::move(signals)](Vst3Notice notice) {
-      if (notice == Vst3Notice::restart) signals->restart.store(true);
-      signals->edited.store(true);
+      switch (notice) {
+        case Vst3Notice::edited: signals->edited.store(true, std::memory_order_relaxed); break;
+        case Vst3Notice::latencyChanged: signals->latency_changed.store(true, std::memory_order_relaxed); break;
+        case Vst3Notice::ioChanged: signals->io_changed.store(true, std::memory_order_relaxed); break;
+        case Vst3Notice::reload: signals->reload.store(true, std::memory_order_relaxed); break;
+      }
     };
   }
   SlotRecord create(const Json& slot, const std::string& id, std::string& error) {
@@ -373,7 +386,10 @@ class Host {
         if (owner && !IsWindow(owner)) owner = nullptr;
       }
       PluginActivity activity(record.slot->label().c_str());
-      opened = record.vst->openEditor(title ? *title : "Syrnike", owner);
+      const std::string resolved_title = title ? *title : (record.name.empty() ? "Syrnike" : record.name);
+      record.editor_title = resolved_title;
+      record.editor_owner = owner;
+      opened = record.vst->openEditor(resolved_title, owner);
       crash_reporting::rearm();
     });
     reply(command, {{"ok", opened}});
@@ -436,15 +452,50 @@ class Host {
     return static_cast<double>(value(kernel) + value(user)) / 10'000.0;
   }
 
-  // A plugin that changed its latency or I/O is rebuilt from its own state.
+  // Updates latency in place (keeping the plugin and its open editor intact)
+  // and only reloads the component when I/O layout actually changed or an
+  // explicit kReloadComponent was requested, with rate limiting so a plugin
+  // that spams restartComponent cannot loop forever.
   void restartPlugins() {
     bool changed = false;
+    const auto now = Clock::now();
     for (auto& record : records_) {
-      if (!record.vst || !record.signals->restart.exchange(false)) continue;
+      if (!record.vst) continue;
+      const bool latency_flagged = record.signals->latency_changed.exchange(false, std::memory_order_acq_rel);
+      const bool io_flagged = record.signals->io_changed.exchange(false, std::memory_order_acq_rel);
+      const bool reload_flagged = record.signals->reload.exchange(false, std::memory_order_acq_rel);
+      if (!latency_flagged && !io_flagged && !reload_flagged) continue;
+
+      PluginActivity activity(record.slot->label().c_str());
+      const bool needs_reload = reload_flagged || (io_flagged && record.vst->ioLayoutChanged());
+      if (!needs_reload) {
+        if (record.vst->refreshLatency()) {
+          auto slot = std::make_shared<EffectSlot>(record.slot->sharedEffect(), record.slot->mix(),
+                                                   record.slot->enabled(), record.slot->label());
+          retired_slots_.push_back(std::exchange(record.slot, std::move(slot)));
+          changed = true;
+        }
+        continue;
+      }
+
+      if (record.last_reload) {
+        const auto since = now - *record.last_reload;
+        if (since >= kReloadStabilityWindow) {
+          record.rapid_reloads = 0;
+        } else if (since < kReloadCooldown || record.rapid_reloads >= kMaxRapidReloads) {
+          if (latency_flagged && record.vst->refreshLatency()) {
+            auto slot = std::make_shared<EffectSlot>(record.slot->sharedEffect(), record.slot->mix(),
+                                                     record.slot->enabled(), record.slot->label());
+            retired_slots_.push_back(std::exchange(record.slot, std::move(slot)));
+            changed = true;
+          }
+          continue;
+        }
+      }
+
       const auto state = record.vst->saveState();
       const auto separator = record.identity.find('|');
       const bool reopen = record.vst->editorOpen();
-      PluginActivity activity(record.slot->label().c_str());
       try {
         auto effect = Vst3Effect::create(record.identity.substr(0, separator), record.identity.substr(separator + 1),
                                          &state, notifier(record.signals));
@@ -455,7 +506,15 @@ class Host {
         record.vst->closeEditor();
         retired_slots_.push_back(std::exchange(record.slot, std::move(slot)));
         record.vst = vst;
-        if (reopen) record.vst->openEditor(record.name.empty() ? "Syrnike" : record.name, nullptr);
+        record.last_reload = now;
+        ++record.rapid_reloads;
+        if (reopen) {
+          const std::string title = !record.editor_title.empty()
+                                        ? record.editor_title
+                                        : (record.name.empty() ? std::string{"Syrnike"} : record.name);
+          HWND owner = (record.editor_owner && IsWindow(record.editor_owner)) ? record.editor_owner : nullptr;
+          record.vst->openEditor(title, owner);
+        }
         changed = true;
       } catch (const std::exception& failure) {
         output_.write(Json::Object{{"event", "slotFailed"}, {"slotId", record.id}, {"error", failure.what()}});

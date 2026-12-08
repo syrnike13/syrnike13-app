@@ -238,17 +238,43 @@
         "title": "Эффекты микрофона",
         "description": "Обработка голоса после шумоподавления. Каждый эффект можно подмешать к чистому голосу регулятором «Микс». Проверьте звучание кнопкой «Проверить микрофон».",
         "add": "Добавить эффект",
-        "search": "Найти эффект или плагин",
+        "pickerTitle": "Добавить эффект микрофона",
+        "pickerDescription": "Выберите встроенную обработку или установленный VST3-плагин.",
+        "search": "Поиск по названию, вендору или категории…",
+        "filterAll": "Все ({count})",
+        "filterBuiltin": "Встроенные ({count})",
+        "filterVst3": "VST3 ({count})",
         "builtinGroup": "Встроенные",
         "pluginsGroup": "VST3-плагины",
+        "inChain": "В цепочке",
+        "foundSummary": "Найдено: {plugins} VST3 · {folders} пап.",
         "noPlugins": "Плагины не найдены",
         "scanning": "Поиск плагинов…",
-        "rescan": "Обновить список плагинов",
+        "rescan": "Пересканировать",
+        "folders": "Папки VST3",
+        "foldersTitle": "Папки сканирования VST3",
+        "foldersDescription": "Стандартные папки Windows сканируются всегда. Добавьте свои папки, если плагины установлены в другое место.",
+        "addFolder": "Добавить папку",
+        "removeFolder": "Удалить папку",
+        "systemFolder": "Системная",
+        "customFolder": "Пользовательская",
+        "noCustomFolders": "Свои папки пока не добавлены.",
+        "scanFailuresTitle": "Не удалось просканировать ({count})",
+        "masterEnable": "Эффекты активны",
+        "masterBypassed": "Эффекты отключены (bypass)",
+        "masterToggleAria": "Включить или выключить все эффекты микрофона",
+        "presetsTitle": "Пресеты",
+        "presetPlaceholder": "Название пресета…",
+        "savePreset": "Сохранить пресет",
+        "deletePreset": "Удалить пресет",
+        "noPresets": "Сохранённых пресетов пока нет.",
+        "presetSlotsCount": "{count} эфф.",
         "empty": "Эффектов пока нет.",
         "mix": "Микс",
         "mixAria": "Микс эффекта «{name}»",
         "enabledAria": "Включить эффект «{name}»",
         "openEditor": "Открыть окно плагина",
+        "openEditorShort": "Открыть",
         "moveUp": "Выше",
         "moveDown": "Ниже",
         "remove": "Удалить эффект",
@@ -268,6 +294,13 @@
           "reverb": "Реверберация",
           "pitch": "Высота голоса",
           "echo": "Эхо"
+        },
+        "builtinDescription": {
+          "eq": "Настройка низких, средних и высоких частот",
+          "compressor": "Выравнивает громкость речи",
+          "reverb": "Добавляет объём помещения",
+          "pitch": "Сдвигает высоту голоса вверх или вниз",
+          "echo": "Простая задержка с повторами"
         },
         "param": {
           "lowGainDb": "Низкие",
@@ -359,6 +392,10 @@
         "toggle-vad": {
           "label": "Переключить Voice Activity / Push-to-Talk",
           "description": "Переключает активацию микрофона голосом или удержанием клавиши."
+        },
+        "toggle-audio-effects": {
+          "label": "Включить / выключить эффекты микрофона",
+          "description": "Мгновенно отключает или включает всю цепочку эффектов и VST3-плагинов."
         }
       }
     },
@@ -1634,6 +1671,11 @@
       "soon": "Скоро",
       "activities": "Активности",
       "soundboard": "Саундбар",
+      "effects": "Эффекты микрофона",
+      "effectsOff": "Отключены",
+      "effectsEmpty": "Нет эффектов",
+      "effectsActiveSummary": "Активно: {count}",
+      "effectsConfigure": "Настроить эффекты…",
       "activitiesNoPermission": "Активности: нет права на запуск"
     },
     "stage": {
