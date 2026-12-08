@@ -242,7 +242,7 @@ public:
               if (mailbox->exited)
                 return;
               if (mailbox->room_events.size() >= kControlQueueCapacity)
-                std::terminate();
+                mailbox->room_events.pop_front();
               mailbox->room_events.push_back(event);
             }
             mailbox->changed.notify_one();

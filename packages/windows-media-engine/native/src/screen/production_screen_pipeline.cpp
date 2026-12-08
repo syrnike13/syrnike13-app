@@ -260,7 +260,14 @@ void ProductionScreenPipeline::run() noexcept {
           std::scoped_lock lock(mutex_);
           stats_.publish_age_last_us = publish_age_us;
         }
-        const auto admission = encoded_continuity_.admit(view.keyframe, publish_age_us);
+        // Scale the publish staleness gate with the active frame interval so
+        // lower-fps/under-load streams do not false-trip at 150 ms while
+        // keeping 60 fps streams bounded and H.264 reference continuity intact.
+        const auto max_publish_age_us = (std::max)(
+            std::uint64_t{150'000},
+            static_cast<std::uint64_t>(frame_interval_us) * 5ULL);
+        const auto admission =
+            encoded_continuity_.admit(view.keyframe, publish_age_us, max_publish_age_us);
         if (admission != EncodedFrameAdmission::publish) {
           output->release();
           if (admission == EncodedFrameAdmission::stale) keyframe_intents_->fetch_add(1);
@@ -277,12 +284,24 @@ void ProductionScreenPipeline::run() noexcept {
             view.keyframe, reinterpret_cast<const std::uint8_t*>(view.bytes.data()),
             view.bytes.size()});
         if (result == ScreenSubmitResult::Accepted) {
+          consecutive_publication_rejections_ = 0;
           std::scoped_lock lock(mutex_);
           submitted_slots_[slot] = std::move(*output);
         } else {
-          std::scoped_lock lock(mutex_);
-          ++stats_.publication_rejections;
-          throw std::runtime_error("Encoded frame rejected by publication");
+          output->release();
+          {
+            std::scoped_lock lock(mutex_);
+            ++stats_.publication_rejections;
+          }
+          if (result == ScreenSubmitResult::StaleGeneration) break;
+          // Transient backpressure or state transitions should cost one frame
+          // and request an IDR rather than killing the entire screen share.
+          keyframe_intents_->fetch_add(1);
+          ++consecutive_publication_rejections_;
+          if (consecutive_publication_rejections_ >= 30) {
+            throw std::runtime_error("Encoded frames repeatedly rejected by publication");
+          }
+          break;
         }
       }
 

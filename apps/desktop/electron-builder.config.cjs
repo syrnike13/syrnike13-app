@@ -155,7 +155,11 @@ module.exports = {
           url: 'https://syrnike13.ru/downloads/desktop/',
         },
       }),
+  // Strict SHA-256 verification of native media binaries in media-artifacts.ts
+  // fails closed if a partial NSIS differential update leaves binaries and
+  // manifests out of sync; ship full installers until differential updates are
+  // verified end-to-end against native manifests.
   nsis: {
-    differentialPackage: true,
+    differentialPackage: false,
   },
 }

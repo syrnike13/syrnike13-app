@@ -8,8 +8,9 @@ enum class EncodedFrameAdmission { publish, stale, missing_reference };
 // keyframe alone does not make already-queued dependent frames decodable.
 class ScreenEncodedContinuity final {
  public:
-  EncodedFrameAdmission admit(bool keyframe, std::uint64_t age_us) noexcept {
-    if (age_us > 150'000) {
+  EncodedFrameAdmission admit(bool keyframe, std::uint64_t age_us,
+                              std::uint64_t max_age_us = 150'000) noexcept {
+    if (age_us > max_age_us) {
       waiting_for_keyframe_ = true;
       return EncodedFrameAdmission::stale;
     }

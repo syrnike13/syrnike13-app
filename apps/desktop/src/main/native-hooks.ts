@@ -6,6 +6,7 @@ import { app } from 'electron'
 import { Effect } from 'effect'
 
 const REQUEST_TIMEOUT_MS = 5_000
+const LOAD_RETRY_COOLDOWN_MS = 5_000
 
 export type NativeHooksError = {
   code: string
@@ -49,7 +50,8 @@ export type NativeHooksAddon = {
  */
 export class HooksRuntimeController {
   private runtime: NativeHooksRuntime | null = null
-  private unavailable = false
+  private unsupportedPlatform = false
+  private lastLoadFailureAt: number | null = null
   private disposed = false
   private nextRequest = 0
   private readonly pending = new Map<
@@ -65,6 +67,7 @@ export class HooksRuntimeController {
   constructor(
     private readonly loadAddon: () => NativeHooksAddon,
     private readonly platform: NodeJS.Platform = process.platform,
+    private readonly now: () => number = () => Date.now(),
   ) {}
 
   isAvailable() {
@@ -152,7 +155,7 @@ export class HooksRuntimeController {
     return Effect.tryPromise({
       try: () =>
         new Promise<void>((resolve, reject) => {
-          const runtime = this.ensureRuntime()
+          const runtime = this.ensureRuntime(true)
           if (!runtime) {
             reject(new Error('Native hooks runtime is not available'))
             return
@@ -175,16 +178,24 @@ export class HooksRuntimeController {
     })
   }
 
-  private ensureRuntime() {
-    if (this.runtime || this.unavailable || this.disposed) return this.runtime
+  private ensureRuntime(allowImmediateRetry = false) {
+    if (this.runtime || this.unsupportedPlatform || this.disposed) return this.runtime
     if (this.platform !== 'win32') {
-      this.unavailable = true
+      this.unsupportedPlatform = true
+      return null
+    }
+    if (
+      !allowImmediateRetry &&
+      this.lastLoadFailureAt !== null &&
+      this.now() - this.lastLoadFailureAt < LOAD_RETRY_COOLDOWN_MS
+    ) {
       return null
     }
     try {
       this.runtime = this.loadAddon().createHooksRuntime((event) => this.handleEvent(event))
+      this.lastLoadFailureAt = null
     } catch (error) {
-      this.unavailable = true
+      this.lastLoadFailureAt = this.now()
       console.warn(
         '[native-hooks] unavailable',
         error instanceof Error ? error.message : 'unknown error',

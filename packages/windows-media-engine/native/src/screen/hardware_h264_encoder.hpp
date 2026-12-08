@@ -16,7 +16,7 @@
 
 namespace syrnike::windows_media::screen {
 
-inline constexpr std::size_t kEncodedH264SlotCapacity = 3;
+inline constexpr std::size_t kEncodedH264SlotCapacity = 5;
 inline constexpr std::size_t kEncodedH264SlotBytes = 2 * 1024 * 1024;
 
 enum class HardwareH264EncoderState {

@@ -293,7 +293,7 @@ void RemoteVideoTrack::run() noexcept {
   try {
     stop_reader();
   } catch (...) {
-    std::terminate();
+    failed_ = true;
   }
   discard_output();
   pool.retire(generation);

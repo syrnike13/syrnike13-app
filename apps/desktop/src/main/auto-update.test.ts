@@ -54,7 +54,7 @@ describe('desktop auto-update startup flow', () => {
     dispose = undefined
   })
 
-  it('downloads and immediately installs an update found during startup', async () => {
+  it('surfaces an update found during startup as ready without force-restarting', async () => {
     const updates = await import('./auto-update')
     dispose = updates.disposeDesktopAutoUpdate
     const send = vi.fn()
@@ -78,11 +78,42 @@ describe('desktop auto-update startup flow', () => {
     updater.emit('update-downloaded', { version: '0.6.0' })
 
     expect(updates.getDesktopUpdateState()).toEqual({
+      status: 'ready',
+      version: '0.6.0',
+    })
+    expect(prepareToQuit).not.toHaveBeenCalled()
+    expect(updater.quitAndInstall).not.toHaveBeenCalled()
+  })
+
+  it('awaits full resource disposal before calling quitAndInstall', async () => {
+    const updates = await import('./auto-update')
+    dispose = updates.disposeDesktopAutoUpdate
+
+    let finishDispose!: () => void
+    const prepareToQuit = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishDispose = resolve
+        }),
+    )
+
+    updates.initializeDesktopAutoUpdate(() => null, prepareToQuit)
+    updater.emit('update-downloaded', { version: '0.6.0' })
+
+    updates.quitAndInstallDesktopUpdate()
+    updates.quitAndInstallDesktopUpdate()
+
+    expect(updates.getDesktopUpdateState()).toEqual({
       status: 'installing',
       version: '0.6.0',
     })
     expect(prepareToQuit).toHaveBeenCalledOnce()
-    expect(updater.quitAndInstall).toHaveBeenCalledWith(true, true)
+    expect(updater.quitAndInstall).not.toHaveBeenCalled()
+
+    finishDispose()
+    await vi.waitFor(() => {
+      expect(updater.quitAndInstall).toHaveBeenCalledWith(true, true)
+    })
   })
 
   it('keeps updates discovered after startup ready for user action', async () => {

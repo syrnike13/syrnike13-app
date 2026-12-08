@@ -75,7 +75,7 @@ std::vector<ExportedFrame> FrameExportOwner::take() {
   frames.reserve(kBatchCapacity);
   for (auto& entry : entries_) {
     if (entry.delivered || entry.release_requested) continue;
-    if (!wanted(entry.frame) || std::chrono::steady_clock::now() - entry.cached_at > 150ms) {
+    if (!wanted(entry.frame) || std::chrono::steady_clock::now() - entry.cached_at > 400ms) {
       entry.release_requested = true;
       wake_ = true;
       changed_.notify_all();
@@ -128,7 +128,7 @@ void FrameExportOwner::run() noexcept {
         ready_listener = ready_listener_;
         desired = desired_;
         std::erase_if(entries_, [&](Entry& entry) {
-          const bool fresh = std::chrono::steady_clock::now() - entry.cached_at <= 150ms;
+          const bool fresh = std::chrono::steady_clock::now() - entry.cached_at <= 400ms;
           if (!finishing && !entry.release_requested && (entry.delivered || (wanted(entry.frame) && fresh))) return false;
           retired.push_back(std::move(entry));
           return true;
@@ -228,7 +228,17 @@ void FrameExportOwner::run() noexcept {
         if (ready_listener) ready_listener();
       }
     }
-  } catch (...) { std::terminate(); }
+  } catch (...) {
+    // Do not terminate the entire media utility process (mic/camera/screen)
+    // on a single remote-frame export exception; drain cached leases cleanly.
+    std::vector<Entry> retired;
+    {
+      std::lock_guard lock(mutex_);
+      finishing_ = true;
+      retired.swap(entries_);
+    }
+    for (auto& entry : retired) releaseNative(entry.lease);
+  }
   {
     std::lock_guard lock(mutex_);
     done_ = true;

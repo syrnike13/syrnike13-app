@@ -258,6 +258,18 @@ function recordMediaDiagnostic(record: DiagnosticLogRecord) {
   logNativeVoiceDiagnostic(record.event, { ...record, correlationId: incident?.correlationId })
 }
 
+export function recoverNativeMediaRuntimeAfterResumeEffect() {
+  return Effect.tryPromise({
+    try: async () => {
+      if (!active || !mediaUtilityAvailable()) return
+      if (active.runtime.getSnapshot().status === 'failed') {
+        await active.runtime.retry()
+      }
+    },
+    catch: (cause) => cause,
+  })
+}
+
 export const flushNativeMediaDiagnosticsEffect = Effect.fn(
   'nativeMedia.flushDiagnostics',
 )(function*() {

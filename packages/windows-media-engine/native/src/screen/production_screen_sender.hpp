@@ -17,7 +17,7 @@ struct ProductionScreenSenderState;
 }
 
 inline constexpr std::size_t kScreenPublicationEventCapacity = 16;
-inline constexpr std::size_t kScreenPublicationVideoCapacity = 2;
+inline constexpr std::size_t kScreenPublicationVideoCapacity = 4;
 
 struct ScreenTrackDescriptor {
   std::string name;

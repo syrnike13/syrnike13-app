@@ -31,6 +31,7 @@ vi.mock('../native-media-engine', async () => {
   const { Effect } = await import('effect')
   return {
     logNativeVoiceDiagnostic: vi.fn(),
+    recoverNativeMediaRuntimeAfterResumeEffect: vi.fn(() => Effect.void),
     createNativeRtcEngineAdapter: vi.fn(() => {
       const engine = {
         connect: vi.fn(async () => undefined),

@@ -177,7 +177,7 @@ void encodedBackpressureKeepsEveryReferenceFrame() {
   HardwareH264Encoder encoder(owner, kScreenProfile720p30);
   if (encoder.start(5s)) throw std::runtime_error("backpressure encoder start failed");
   const auto source = makeFrame(owner, 1280, 720);
-  std::array<std::optional<EncodedH264SlotLease>, 3> held;
+  std::array<std::optional<EncodedH264SlotLease>, kEncodedH264SlotCapacity> held;
   auto submit = [&](std::uint64_t sequence) {
     auto converted = converter.convert({owner, source.Get()},
         {sequence, 1, 1280, 720, capture::FramePixelFormat::Bgra8, 1});
@@ -199,9 +199,9 @@ void encodedBackpressureKeepsEveryReferenceFrame() {
     submit(index + 1);
     held[index] = take();
   }
-  for (std::uint64_t sequence = 4; sequence <= 12; ++sequence) submit(sequence);
+  for (std::uint64_t sequence = kEncodedH264SlotCapacity + 1; sequence <= 12; ++sequence) submit(sequence);
   std::this_thread::sleep_for(100ms);
-  if (encoder.stats().encoded != 3 || encoder.stats().output_superseded != 0 ||
+  if (encoder.stats().encoded != kEncodedH264SlotCapacity || encoder.stats().output_superseded != 0 ||
       encoder.failure())
     throw std::runtime_error("encoder discarded a reference under backpressure");
   held[0].reset();

@@ -53,9 +53,10 @@ struct PoolSnapshot {
 class SharedTexturePool final {
  public:
   // Every remote camera and screen shares these. A track holds about three
-  // (one unsent, one or two in the renderer), so four starved a third stream.
-  static constexpr std::size_t kSlots = 12;
-  static constexpr std::size_t kGenerations = 16;
+  // (one unsent, one or two in the renderer), so 32 slots prevents starvation
+  // when watching multiple simultaneous streams/cameras.
+  static constexpr std::size_t kSlots = 32;
+  static constexpr std::size_t kGenerations = 32;
   static constexpr std::uint64_t kBudget = 256ULL * 1024 * 1024;
   static SharedTexturePool& processPool();
   std::uint64_t beginGeneration();

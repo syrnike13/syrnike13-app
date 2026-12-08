@@ -25,6 +25,7 @@ import {
 import {
   createNativeRtcEngineAdapter,
   logNativeVoiceDiagnostic,
+  recoverNativeMediaRuntimeAfterResumeEffect,
 } from '../native-media-engine'
 import { DESKTOP_RELEASE_METADATA } from '../desktop-app-identity'
 import { subscribeHotkeyActivations } from '../hotkeys'
@@ -188,6 +189,7 @@ export class DesktopVoiceService {
     if (this.lifecycleStarted || this.disposed) return
     this.lifecycleStarted = true
     powerMonitor.on('suspend', this.handleSuspend)
+    powerMonitor.on('resume', this.handleResume)
     powerMonitor.on('lock-screen', this.handleLock)
     powerMonitor.on('unlock-screen', this.handleUnlock)
     this.unsubscribeHotkeys = subscribeHotkeyActivations((event) => {
@@ -304,6 +306,7 @@ export class DesktopVoiceService {
       logNativeVoiceDiagnostic('dispose_started')
       if (this.lifecycleStarted) {
         powerMonitor.removeListener('suspend', this.handleSuspend)
+        powerMonitor.removeListener('resume', this.handleResume)
         powerMonitor.removeListener('lock-screen', this.handleLock)
         powerMonitor.removeListener('unlock-screen', this.handleUnlock)
         this.unsubscribeHotkeys?.()
@@ -375,6 +378,16 @@ export class DesktopVoiceService {
   private readonly handleSuspend = () => {
     logNativeVoiceDiagnostic('system_suspend')
     Effect.runFork(this.runtime.director.shutdownEffect('sleep'))
+  }
+
+  private readonly handleResume = () => {
+    logNativeVoiceDiagnostic('system_resume')
+    this.effectRuntime.runFork(
+      recoverNativeMediaRuntimeAfterResumeEffect().pipe(
+        Effect.andThen(this.runtime.engine.prewarmMicrophoneEffect()),
+        Effect.ignore,
+      ),
+    )
   }
 
   private readonly handleLock = () => {

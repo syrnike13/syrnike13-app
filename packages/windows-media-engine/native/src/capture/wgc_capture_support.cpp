@@ -200,6 +200,19 @@ GraphicsCaptureItem acquireMonitorCaptureItem(std::uintptr_t platform_value,
       });
 }
 
+namespace {
+bool isCurrentProcessElevated() noexcept {
+  HANDLE token = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+  TOKEN_ELEVATION elevation{};
+  DWORD size = 0;
+  const bool ok =
+      GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &size) != FALSE;
+  CloseHandle(token);
+  return ok && elevation.TokenIsElevated != 0;
+}
+}  // namespace
+
 GraphicsCaptureItem acquireWindowCaptureItem(std::uintptr_t platform_value,
                                              const std::string& stable_identity) {
   return acquireCachedCaptureItem(
@@ -208,8 +221,14 @@ GraphicsCaptureItem acquireWindowCaptureItem(std::uintptr_t platform_value,
         const HRESULT result = factory->CreateForWindow(
             reinterpret_cast<HWND>(platform_value),
             winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(item));
-        if (FAILED(result))
+        if (FAILED(result)) {
+          if (result == E_ACCESSDENIED && isCurrentProcessElevated()) {
+            throw std::runtime_error(
+                "Window capture is blocked by Windows (E_ACCESSDENIED / " + hresultText(result) +
+                ") because syrnike13 is running as administrator. Disable 'Run as administrator' on syrnike13.exe or share a monitor instead.");
+          }
           throw std::runtime_error("IGraphicsCaptureItemInterop::CreateForWindow: " + hresultText(result));
+        }
         return result;
       });
 }

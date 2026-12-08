@@ -220,6 +220,7 @@ class ProductionScreenPipeline final {
   std::uint64_t generation_ = 0;
   ScreenFrameCadence cadence_;
   ScreenEncodedContinuity encoded_continuity_;
+  std::uint32_t consecutive_publication_rejections_ = 0;
   std::int64_t minimum_capture_timestamp_100ns_ = 0;
   // Copy of the newest submitted capture. A static screen produces no new
   // capture frames, so it is re-encoded to keep viewers (and keyframes) alive.

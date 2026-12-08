@@ -46,30 +46,78 @@ struct State {
   DxgiCaptureDiagnostics diagnostics;
   std::shared_ptr<detail::DxgiPoolCounters> counters;
 };
+struct BridgeBuffer {
+  ComPtr<ID3D11Texture2D> texture;
+  std::vector<std::uint8_t> pixels;
+  std::uint32_t width = 0, height = 0;
+};
+struct BridgePool {
+  std::mutex mutex;
+  std::vector<BridgeBuffer> free;
+  static constexpr std::size_t kMaxPooled = 4;
+
+  BridgeBuffer acquire(const std::shared_ptr<D3d11DeviceOwner>& process,
+                       std::uint32_t width, std::uint32_t height,
+                       std::size_t byte_size) {
+    {
+      std::scoped_lock lock(mutex);
+      for (auto it = free.begin(); it != free.end(); ++it) {
+        if (it->width == width && it->height == height && it->texture) {
+          auto buffer = std::move(*it);
+          free.erase(it);
+          if (buffer.pixels.size() != byte_size) buffer.pixels.resize(byte_size);
+          return buffer;
+        }
+      }
+    }
+    BridgeBuffer buffer;
+    buffer.width = width;
+    buffer.height = height;
+    buffer.pixels.resize(byte_size);
+    D3D11_TEXTURE2D_DESC description{};
+    description.Width = width;
+    description.Height = height;
+    description.MipLevels = 1;
+    description.ArraySize = 1;
+    description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    description.SampleDesc.Count = 1;
+    description.Usage = D3D11_USAGE_DEFAULT;
+    description.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    check(process->device()->CreateTexture2D(&description, nullptr, &buffer.texture),
+          "DXGI bridge upload");
+    return buffer;
+  }
+
+  void recycle(BridgeBuffer buffer) noexcept {
+    std::scoped_lock lock(mutex);
+    if (free.size() < kMaxPooled) free.push_back(std::move(buffer));
+  }
+};
 class BridgedFrame final : public FrameResource {
  public:
   BridgedFrame(std::shared_ptr<D3d11DeviceOwner> device,
-               ComPtr<ID3D11Texture2D> texture, std::vector<std::uint8_t> pixels,
-               std::uint32_t width, std::uint32_t height)
-      : device_(std::move(device)), texture_(std::move(texture)),
-        pixels_(std::move(pixels)), width_(width), height_(height) {}
+               std::shared_ptr<BridgePool> pool, BridgeBuffer buffer)
+      : device_(std::move(device)), pool_(std::move(pool)), buffer_(std::move(buffer)) {}
+  ~BridgedFrame() override {
+    if (pool_ && buffer_.texture) pool_->recycle(std::move(buffer_));
+  }
   std::optional<D3d11FrameView> d3d11View() override {
-    return D3d11FrameView{device_, texture_.Get()};
+    return D3d11FrameView{device_, buffer_.texture.Get()};
   }
   void copyBgraTo(std::span<std::uint8_t> destination, std::size_t stride) override {
-    const auto row_bytes = static_cast<std::size_t>(width_) * 4;
-    if (stride < row_bytes || destination.size() / stride < height_)
+    const auto row_bytes = static_cast<std::size_t>(buffer_.width) * 4;
+    if (stride < row_bytes || destination.size() / stride < buffer_.height)
       throw std::invalid_argument("DXGI bridge destination is too small");
-    for (std::uint32_t row = 0; row < height_; ++row)
+    for (std::uint32_t row = 0; row < buffer_.height; ++row)
       std::memcpy(destination.data() + row * stride,
-                  pixels_.data() + row * row_bytes, row_bytes);
+                  buffer_.pixels.data() + row * row_bytes, row_bytes);
   }
   std::uint64_t sampledHash() override {
     std::uint64_t hash = 1469598103934665603ULL;
-    for (std::uint32_t y = 0; y < height_; y += (std::max)(1U, height_ / 64))
-      for (std::uint32_t x = 0; x < width_; x += (std::max)(1U, width_ / 64)) {
-        const auto* pixel = pixels_.data() +
-            (static_cast<std::size_t>(y) * width_ + x) * 4;
+    for (std::uint32_t y = 0; y < buffer_.height; y += (std::max)(1U, buffer_.height / 64))
+      for (std::uint32_t x = 0; x < buffer_.width; x += (std::max)(1U, buffer_.width / 64)) {
+        const auto* pixel = buffer_.pixels.data() +
+            (static_cast<std::size_t>(y) * buffer_.width + x) * 4;
         for (unsigned channel = 0; channel < 4; ++channel)
           hash = (hash ^ pixel[channel]) * 1099511628211ULL;
       }
@@ -78,34 +126,26 @@ class BridgedFrame final : public FrameResource {
 
  private:
   std::shared_ptr<D3d11DeviceOwner> device_;
-  ComPtr<ID3D11Texture2D> texture_;
-  std::vector<std::uint8_t> pixels_;
-  std::uint32_t width_, height_;
+  std::shared_ptr<BridgePool> pool_;
+  BridgeBuffer buffer_;
 };
 std::shared_ptr<FrameResource> bridgeToProcessDevice(
     const std::shared_ptr<FrameResource>& source,
     const std::shared_ptr<D3d11DeviceOwner>& process,
+    const std::shared_ptr<BridgePool>& pool,
     std::uint32_t width, std::uint32_t height) {
   const auto row_bytes = static_cast<std::size_t>(width) * 4;
   if (!width || !height || row_bytes > 32768 || height > 8192)
     throw detail::DxgiApiError("DXGI bridge dimensions", DXGI_ERROR_UNSUPPORTED);
-  std::vector<std::uint8_t> pixels(row_bytes * height);
-  source->copyBgraTo(pixels, row_bytes);
-  D3D11_TEXTURE2D_DESC description{};
-  description.Width = width;
-  description.Height = height;
-  description.MipLevels = 1;
-  description.ArraySize = 1;
-  description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-  description.SampleDesc.Count = 1;
-  description.Usage = D3D11_USAGE_DEFAULT;
-  description.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-  const D3D11_SUBRESOURCE_DATA initial{pixels.data(), static_cast<UINT>(row_bytes), 0};
-  ComPtr<ID3D11Texture2D> texture;
-  check(process->device()->CreateTexture2D(&description, &initial, &texture),
-        "DXGI bridge upload");
-  return std::make_shared<BridgedFrame>(process, std::move(texture),
-                                        std::move(pixels), width, height);
+  auto buffer = pool->acquire(process, width, height, row_bytes * height);
+  source->copyBgraTo(buffer.pixels, row_bytes);
+  {
+    std::scoped_lock lock(process->contextMutex());
+    process->context()->UpdateSubresource(
+        buffer.texture.Get(), 0, nullptr, buffer.pixels.data(),
+        static_cast<UINT>(row_bytes), 0);
+  }
+  return std::make_shared<BridgedFrame>(process, pool, std::move(buffer));
 }
 ComPtr<IDXGIOutput1> resolveOutput(const std::shared_ptr<D3d11DeviceOwner>& device,
                                    const sources::MonitorTargetToken& target,
@@ -151,7 +191,24 @@ void run(const std::shared_ptr<State>& state, sources::MonitorTargetToken target
     const auto process_device = processD3d11Device(false);
     DXGI_OUTPUT_DESC output_description{};
     const auto output = resolveOutput(device, target, output_description);
-    check(output->DuplicateOutput(device->device(), &duplication), "DXGI DuplicateOutput");
+    auto bridge_pool = std::make_shared<BridgePool>();
+    ComPtr<IDXGIOutput5> output5;
+    if (SUCCEEDED(output.As(&output5))) {
+      constexpr DXGI_FORMAT supported_formats[]{
+          DXGI_FORMAT_B8G8R8A8_UNORM,
+          DXGI_FORMAT_R16G16B16A16_FLOAT,
+          DXGI_FORMAT_R10G10B10A2_UNORM,
+      };
+      const HRESULT dup1 = output5->DuplicateOutput1(
+          device->device(), 0,
+          static_cast<UINT>(std::size(supported_formats)),
+          supported_formats, &duplication);
+      if (FAILED(dup1)) {
+        check(output->DuplicateOutput(device->device(), &duplication), "DXGI DuplicateOutput");
+      }
+    } else {
+      check(output->DuplicateOutput(device->device(), &duplication), "DXGI DuplicateOutput");
+    }
     DXGI_OUTDUPL_DESC description{};
     duplication->GetDesc(&description);
     // ModeDesc describes the oriented desktop. AcquireNextFrame returns the
@@ -352,7 +409,7 @@ void run(const std::shared_ptr<State>& state, sources::MonitorTargetToken target
       check(device->removedReason(), "DXGI compositor device state");
       if (state->stop) continue;
       if (device.get() != process_device.get())
-        resource = bridgeToProcessDevice(resource, process_device,
+        resource = bridgeToProcessDevice(resource, process_device, bridge_pool,
                                          compositor->width(), compositor->height());
       deliver(timestamp, std::move(resource));
     }

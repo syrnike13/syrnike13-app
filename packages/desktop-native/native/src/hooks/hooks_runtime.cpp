@@ -130,7 +130,16 @@ class HotkeyActor {
       thread_id = thread_id_;
       if (thread_.joinable()) active_thread = std::move(thread_);
     }
-    if (thread_id != 0) PostThreadMessageW(thread_id, WM_QUIT, 0, 0);
+    if (thread_id != 0 && active_thread.joinable()) {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      auto handle = reinterpret_cast<HANDLE>(active_thread.native_handle());
+      while (std::chrono::steady_clock::now() < deadline) {
+        PostThreadMessageW(thread_id, WM_QUIT, 0, 0);
+        if (WaitForSingleObject(handle, 20) == WAIT_OBJECT_0) break;
+      }
+    } else if (thread_id != 0) {
+      PostThreadMessageW(thread_id, WM_QUIT, 0, 0);
+    }
     if (active_thread.joinable()) active_thread.join();
     std::lock_guard lock(lifecycle_mutex_);
     thread_id_ = 0;

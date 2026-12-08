@@ -1,4 +1,11 @@
-import { app, clipboard, ipcMain, type BrowserWindow } from 'electron'
+import {
+  app,
+  clipboard,
+  ipcMain,
+  type BrowserWindow,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
+} from 'electron'
 import {
   ActivityDetailsSchema,
   DesktopOverlaySnapshotSchema,
@@ -88,6 +95,29 @@ const DiagnosticIdentifierSchema = Schema.String.check(
   Schema.isMinLength(1),
 )
 
+function isTrustedMainSender(
+  event: Pick<IpcMainInvokeEvent | IpcMainEvent, 'sender' | 'senderFrame'>,
+  getWindow: () => BrowserWindow | null,
+) {
+  const win = getWindow()
+  return Boolean(
+    win &&
+      !win.isDestroyed() &&
+      event.sender === win.webContents &&
+      event.senderFrame &&
+      event.senderFrame === win.webContents.mainFrame,
+  )
+}
+
+function assertTrustedMainSender(
+  event: Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>,
+  getWindow: () => BrowserWindow | null,
+) {
+  if (!isTrustedMainSender(event, getWindow)) {
+    throw new Error('Untrusted IPC sender')
+  }
+}
+
 export function registerDesktopIpc(
   getWindow: () => BrowserWindow | null,
   options: {
@@ -143,16 +173,23 @@ export function registerDesktopIpc(
     ),
   )
 
-  ipcMain.handle(IPC.versions, () => ({
-    app: app.getVersion(),
-    electron: process.versions.electron,
-    chrome: process.versions.chrome,
-    node: process.versions.node,
-  }))
+  ipcMain.handle(IPC.versions, (event) => {
+    assertTrustedMainSender(event, getWindow)
+    return {
+      app: app.getVersion(),
+      electron: process.versions.electron,
+      chrome: process.versions.chrome,
+      node: process.versions.node,
+    }
+  })
 
-  ipcMain.handle(IPC.systemGetInfo, () => collectDesktopSystemInfo())
+  ipcMain.handle(IPC.systemGetInfo, (event) => {
+    assertTrustedMainSender(event, getWindow)
+    return collectDesktopSystemInfo()
+  })
 
-  ipcMain.handle(IPC.clipboardWriteText, (_event, input: unknown) => {
+  ipcMain.handle(IPC.clipboardWriteText, (event, input: unknown) => {
+    assertTrustedMainSender(event, getWindow)
     const text = decodeIpcInput(
       IPC.clipboardWriteText,
       'text',
@@ -162,30 +199,41 @@ export function registerDesktopIpc(
     clipboard.writeText(text)
   })
 
-  ipcMain.on(IPC.windowMinimize, () => {
+  ipcMain.on(IPC.windowMinimize, (event) => {
+    if (!isTrustedMainSender(event, getWindow)) return
     getWindow()?.minimize()
   })
 
-  ipcMain.on(IPC.windowMaximize, () => {
+  ipcMain.on(IPC.windowMaximize, (event) => {
+    if (!isTrustedMainSender(event, getWindow)) return
     const win = getWindow()
     if (!win) return
     if (win.isMaximized()) win.unmaximize()
     else win.maximize()
   })
 
-  ipcMain.on(IPC.windowClose, () => {
+  ipcMain.on(IPC.windowClose, (event) => {
+    if (!isTrustedMainSender(event, getWindow)) return
     getWindow()?.close()
   })
 
-  ipcMain.on(IPC.windowShow, () => {
+  ipcMain.on(IPC.windowShow, (event) => {
+    if (!isTrustedMainSender(event, getWindow)) return
     options.showWindow()
   })
 
-  ipcMain.handle(IPC.windowIsMaximized, () => getWindow()?.isMaximized() ?? false)
+  ipcMain.handle(IPC.windowIsMaximized, (event) => {
+    assertTrustedMainSender(event, getWindow)
+    return getWindow()?.isMaximized() ?? false
+  })
 
-  ipcMain.handle(IPC.windowGetPreferences, () => options.getWindowPreferences())
+  ipcMain.handle(IPC.windowGetPreferences, (event) => {
+    assertTrustedMainSender(event, getWindow)
+    return options.getWindowPreferences()
+  })
 
-  ipcMain.handle(IPC.windowSetCloseToTray, (_event, input: unknown) => {
+  ipcMain.handle(IPC.windowSetCloseToTray, (event, input: unknown) => {
+    assertTrustedMainSender(event, getWindow)
     const closeToTray = decodeIpcInput(
       IPC.windowSetCloseToTray,
       'closeToTray',
@@ -195,7 +243,8 @@ export function registerDesktopIpc(
     return options.setCloseToTray(closeToTray)
   })
 
-  ipcMain.handle(IPC.windowSetOpenAtLogin, (_event, input: unknown) => {
+  ipcMain.handle(IPC.windowSetOpenAtLogin, (event, input: unknown) => {
+    assertTrustedMainSender(event, getWindow)
     const openAtLogin = decodeIpcInput(
       IPC.windowSetOpenAtLogin,
       'openAtLogin',
@@ -205,15 +254,23 @@ export function registerDesktopIpc(
     return options.setOpenAtLogin(openAtLogin)
   })
 
-  ipcMain.handle(IPC.updatesGetState, () => getDesktopUpdateState())
+  ipcMain.handle(IPC.updatesGetState, (event) => {
+    assertTrustedMainSender(event, getWindow)
+    return getDesktopUpdateState()
+  })
 
-  ipcMain.handle(IPC.updatesCheck, () => checkForDesktopUpdates())
+  ipcMain.handle(IPC.updatesCheck, (event) => {
+    assertTrustedMainSender(event, getWindow)
+    return checkForDesktopUpdates()
+  })
 
-  ipcMain.on(IPC.updatesInstall, () => {
+  ipcMain.on(IPC.updatesInstall, (event) => {
+    if (!isTrustedMainSender(event, getWindow)) return
     quitAndInstallDesktopUpdate()
   })
 
-  ipcMain.handle(IPC.activitySet, (_event, input: unknown) => {
+  ipcMain.handle(IPC.activitySet, (event, input: unknown) => {
+    assertTrustedMainSender(event, getWindow)
     const details = decodeIpcInput(
       IPC.activitySet,
       'details',
@@ -229,12 +286,14 @@ export function registerDesktopIpc(
     }
   })
 
-  ipcMain.handle(IPC.activityClear, () => {
+  ipcMain.handle(IPC.activityClear, (event) => {
+    assertTrustedMainSender(event, getWindow)
     lastActivity = null
     console.info('[desktop] activity cleared')
   })
 
-  ipcMain.handle(IPC.traySetVoiceState, (_event, input: unknown) => {
+  ipcMain.handle(IPC.traySetVoiceState, (event, input: unknown) => {
+    assertTrustedMainSender(event, getWindow)
     const state: DesktopTrayVoiceState = decodeIpcInput(
       IPC.traySetVoiceState,
       'state',
@@ -244,7 +303,8 @@ export function registerDesktopIpc(
     options.setTrayVoiceState(state)
   })
 
-  ipcMain.handle(IPC.authLoadSession, async () => {
+  ipcMain.handle(IPC.authLoadSession, async (event) => {
+    assertTrustedMainSender(event, getWindow)
     const revision = authSessionRevision
     const session = await Effect.runPromise(
       serializeAuthPersistence(
@@ -258,7 +318,8 @@ export function registerDesktopIpc(
 
   ipcMain.handle(
     IPC.authSaveSession,
-    async (_event, input: unknown) => {
+    async (event, input: unknown) => {
+      assertTrustedMainSender(event, getWindow)
       const session: DesktopStoredSession = decodeIpcInput(
         IPC.authSaveSession,
         'session',
@@ -280,7 +341,8 @@ export function registerDesktopIpc(
     },
   )
 
-  ipcMain.handle(IPC.authClearSession, async () => {
+  ipcMain.handle(IPC.authClearSession, async (event) => {
+    assertTrustedMainSender(event, getWindow)
     const revision = ++authSessionRevision
     // Logout revokes in-memory authority immediately. Disk persistence is
     // serialized for ordering, but a slow or failed delete must never leave
@@ -296,10 +358,17 @@ export function registerDesktopIpc(
     )
   })
 
-  ipcMain.handle(IPC.voiceGetSnapshot, () => desktopVoiceService.snapshot())
-  ipcMain.handle(IPC.voiceGetTelemetry, () => desktopVoiceService.telemetry())
+  ipcMain.handle(IPC.voiceGetSnapshot, (event) => {
+    assertTrustedMainSender(event, getWindow)
+    return desktopVoiceService.snapshot()
+  })
+  ipcMain.handle(IPC.voiceGetTelemetry, (event) => {
+    assertTrustedMainSender(event, getWindow)
+    return desktopVoiceService.telemetry()
+  })
 
-  ipcMain.handle(IPC.voiceDispatch, (_event, input: unknown) => {
+  ipcMain.handle(IPC.voiceDispatch, (event, input: unknown) => {
+    assertTrustedMainSender(event, getWindow)
     const command = decodeIpcInput(
       IPC.voiceDispatch,
       'command',
@@ -309,14 +378,16 @@ export function registerDesktopIpc(
     return desktopVoiceService.dispatch(command)
   })
 
-  ipcMain.handle(IPC.settingsLoad, () =>
-    loadDesktopLocalSettings(
+  ipcMain.handle(IPC.settingsLoad, (event) => {
+    assertTrustedMainSender(event, getWindow)
+    return loadDesktopLocalSettings(
       options.localSettingsPath,
       options.localSettingsDefaults,
-    ),
-  )
+    )
+  })
 
-  ipcMain.handle(IPC.settingsUpdate, async (_event, input: unknown) => {
+  ipcMain.handle(IPC.settingsUpdate, async (event, input: unknown) => {
+    assertTrustedMainSender(event, getWindow)
     const patch: DesktopLocalSettingsPatch = normalizeDesktopLocalSettingsPatch(
       decodeIpcInput(
         IPC.settingsUpdate,
@@ -332,7 +403,8 @@ export function registerDesktopIpc(
 
   ipcMain.handle(
     IPC.diagnosticsCreateBundle,
-    (_event, input: unknown) => {
+    (event, input: unknown) => {
+      assertTrustedMainSender(event, getWindow)
       const rendererJsonl = decodeIpcInput(
         IPC.diagnosticsCreateBundle,
         'rendererJsonl',
@@ -349,7 +421,8 @@ export function registerDesktopIpc(
   )
   ipcMain.handle(
     IPC.diagnosticsLeaseNativeIncidents,
-    (_event, accountInput: unknown) => {
+    (event, accountInput: unknown) => {
+      assertTrustedMainSender(event, getWindow)
       const accountId = decodeIpcInput(
         IPC.diagnosticsLeaseNativeIncidents,
         'accountId',
@@ -361,7 +434,8 @@ export function registerDesktopIpc(
   )
   ipcMain.handle(
     IPC.diagnosticsEnqueueIncident,
-    (_event, accountInput: unknown, incidentInput: unknown) => {
+    (event, accountInput: unknown, incidentInput: unknown) => {
+      assertTrustedMainSender(event, getWindow)
       const accountId = decodeIpcInput(
         IPC.diagnosticsEnqueueIncident,
         'accountId',
@@ -384,7 +458,8 @@ export function registerDesktopIpc(
   )
   ipcMain.handle(
     IPC.diagnosticsAcknowledgeNativeIncidents,
-    (_event, accountInput: unknown, batchInput: unknown) => {
+    (event, accountInput: unknown, batchInput: unknown) => {
+      assertTrustedMainSender(event, getWindow)
       const accountId = decodeIpcInput(
         IPC.diagnosticsAcknowledgeNativeIncidents,
         'accountId',
@@ -402,7 +477,8 @@ export function registerDesktopIpc(
   )
   ipcMain.handle(
     IPC.diagnosticsReleaseNativeIncidents,
-    (_event, accountInput: unknown, batchInput: unknown) => {
+    (event, accountInput: unknown, batchInput: unknown) => {
+      assertTrustedMainSender(event, getWindow)
       const accountId = decodeIpcInput(
         IPC.diagnosticsReleaseNativeIncidents,
         'accountId',
@@ -419,9 +495,13 @@ export function registerDesktopIpc(
     },
   )
 
-  ipcMain.handle(IPC.hotkeysGetBindings, () => getHotkeyBindings())
+  ipcMain.handle(IPC.hotkeysGetBindings, (event) => {
+    assertTrustedMainSender(event, getWindow)
+    return getHotkeyBindings()
+  })
 
-  ipcMain.handle(IPC.hotkeysSetBindings, (_event, input: unknown) => {
+  ipcMain.handle(IPC.hotkeysSetBindings, (event, input: unknown) => {
+    assertTrustedMainSender(event, getWindow)
     const bindings = decodeIpcInput(
       IPC.hotkeysSetBindings,
       'bindings',
@@ -431,7 +511,8 @@ export function registerDesktopIpc(
     return setHotkeyBindings(bindings)
   })
 
-  ipcMain.handle(IPC.hotkeysSetSuspended, (_event, input: unknown) => {
+  ipcMain.handle(IPC.hotkeysSetSuspended, (event, input: unknown) => {
+    assertTrustedMainSender(event, getWindow)
     const suspended = decodeIpcInput(
       IPC.hotkeysSetSuspended,
       'suspended',
@@ -441,15 +522,20 @@ export function registerDesktopIpc(
     setHotkeysSuspended(suspended)
   })
 
-  ipcMain.handle(IPC.hotkeysStartRecording, () => {
+  ipcMain.handle(IPC.hotkeysStartRecording, (event) => {
+    assertTrustedMainSender(event, getWindow)
     startHotkeyRecording()
   })
 
-  ipcMain.handle(IPC.hotkeysStopRecording, () => {
+  ipcMain.handle(IPC.hotkeysStopRecording, (event) => {
+    assertTrustedMainSender(event, getWindow)
     stopHotkeyRecording()
   })
 
-  ipcMain.handle(IPC.hotkeysGetRuntimeStatus, () => getHotkeyRuntimeStatus())
+  ipcMain.handle(IPC.hotkeysGetRuntimeStatus, (event) => {
+    assertTrustedMainSender(event, getWindow)
+    return getHotkeyRuntimeStatus()
+  })
 
   ipcMain.handle(IPC.overlayGetState, (event) => {
     if (!canUseDesktopOverlaySender(event.sender)) {

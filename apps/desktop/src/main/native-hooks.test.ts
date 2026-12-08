@@ -77,4 +77,18 @@ describe('native hooks controller', () => {
     const missing = new HooksRuntimeController(() => { throw new Error('not found') }, 'win32')
     await expect(Effect.runPromise(missing.startHotkeysEffect(vi.fn()))).rejects.toThrow('not available')
   })
+
+  it('retries addon load on Windows after a transient startup failure', async () => {
+    const fake = fakeAddon()
+    let failLoad = true
+    const controller = new HooksRuntimeController(() => {
+      if (failLoad) throw new Error('temporary load failure')
+      return fake.addon
+    }, 'win32')
+
+    await expect(Effect.runPromise(controller.startHotkeysEffect(vi.fn()))).rejects.toThrow('not available')
+    failLoad = false
+    await Effect.runPromise(controller.startHotkeysEffect(vi.fn()))
+    expect(controller.isRunning('hotkey')).toBe(true)
+  })
 })

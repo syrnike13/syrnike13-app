@@ -55,13 +55,13 @@ struct OutputTextures {
   std::size_t outstanding = 0;
 };
 
-DXGI_COLOR_SPACE_TYPE inputColorSpace(IMFMediaType* type, std::uint32_t height) {
+DXGI_COLOR_SPACE_TYPE inputColorSpace(IMFMediaType* type, std::uint32_t /*height*/) {
   UINT32 matrix = MFVideoTransferMatrix_Unknown, range = MFNominalRange_Unknown;
   (void)type->GetUINT32(MF_MT_YUV_MATRIX, &matrix);
   (void)type->GetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, &range);
-  // Unsignalled streams follow the usual convention: SD is BT.601, HD BT.709.
-  const bool bt601 = matrix == MFVideoTransferMatrix_BT601 ||
-                     (matrix != MFVideoTransferMatrix_BT709 && height < 720);
+  // Our screen-share encoder always converts to BT.709 (including 540p and
+  // scaled-down adaptive tiers). Only use BT.601 when explicitly signalled.
+  const bool bt601 = matrix == MFVideoTransferMatrix_BT601;
   if (range == MFNominalRange_0_255)
     return bt601 ? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601
                  : DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709;

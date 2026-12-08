@@ -11,10 +11,10 @@ const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
 
 let currentState: DesktopUpdateState = { status: 'idle' }
 let getWindowRef: (() => BrowserWindow | null) | null = null
-let prepareToQuitRef: (() => void) | null = null
+let prepareToQuitRef: (() => Promise<void> | void) | null = null
 let checkTimer: Fiber.Fiber<void, never> | null = null
 let started = false
-let startupCheckActive = false
+let installingUpdate = false
 let inFlightUpdateCheck: Fiber.Fiber<DesktopUpdateState, never> | null = null
 
 function broadcastState() {
@@ -61,7 +61,6 @@ function startUpdateCheck() {
     ),
     Effect.catch((error) =>
       Effect.sync(() => {
-        startupCheckActive = false
         setState({
           status: 'error',
           message:
@@ -86,18 +85,40 @@ function startUpdateCheck() {
 export function quitAndInstallDesktopUpdate() {
   if (!DESKTOP_RELEASE_METADATA.autoUpdateEnabled) return
   if (!app.isPackaged) return
-  prepareToQuitRef?.()
-  autoUpdater.quitAndInstall(true, true)
+  if (installingUpdate) return
+  installingUpdate = true
+
+  if ('version' in currentState && typeof currentState.version === 'string') {
+    setState({ status: 'installing', version: currentState.version })
+  }
+
+  Effect.runFork(
+    Effect.tryPromise({
+      try: () => Promise.resolve(prepareToQuitRef?.()),
+      catch: (cause) => cause,
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          console.error('[desktop] failed to dispose resources before update install', error)
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          autoUpdater.quitAndInstall(true, true)
+        }),
+      ),
+    ),
+  )
 }
 
 export function initializeDesktopAutoUpdate(
   getWindow: () => BrowserWindow | null,
-  prepareToQuit: () => void,
+  prepareToQuit: () => Promise<void> | void,
 ) {
   if (!DESKTOP_RELEASE_METADATA.autoUpdateEnabled) return
   if (!app.isPackaged || started) return
   started = true
-  startupCheckActive = true
+  installingUpdate = false
   getWindowRef = getWindow
   prepareToQuitRef = prepareToQuit
 
@@ -114,7 +135,6 @@ export function initializeDesktopAutoUpdate(
   })
 
   autoUpdater.on('update-not-available', () => {
-    startupCheckActive = false
     setState({ status: 'idle' })
   })
 
@@ -126,17 +146,10 @@ export function initializeDesktopAutoUpdate(
   })
 
   autoUpdater.on('update-downloaded', (info) => {
-    if (startupCheckActive) {
-      startupCheckActive = false
-      setState({ status: 'installing', version: info.version })
-      quitAndInstallDesktopUpdate()
-      return
-    }
     setState({ status: 'ready', version: info.version })
   })
 
   autoUpdater.on('error', (error) => {
-    startupCheckActive = false
     console.error('[desktop] auto-update error', error)
     setState({
       status: 'error',

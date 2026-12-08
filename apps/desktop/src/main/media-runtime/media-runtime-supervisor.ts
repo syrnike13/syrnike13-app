@@ -79,7 +79,7 @@ export type MediaRuntimeSupervisorOptions = {
   now?: () => number
 }
 
-const DEFAULT_RESTART_DELAYS_MS = [250, 1_000] as const
+const DEFAULT_RESTART_DELAYS_MS = [250, 1_000, 3_000, 8_000] as const
 // A host that stays ready this long was not part of a crash loop. Its later
 // loss gets the full automatic budget instead of requiring a manual Retry.
 const DEFAULT_STABLE_HOST_RESET_MS = 60_000

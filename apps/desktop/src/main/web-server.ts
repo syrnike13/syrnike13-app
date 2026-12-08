@@ -180,6 +180,15 @@ function isErrorCode(error: unknown, code: string) {
   )
 }
 
+function isAllowedHostHeader(
+  hostHeader: string | undefined,
+  port: number,
+) {
+  if (!hostHeader) return true
+  const normalized = hostHeader.trim().toLowerCase()
+  return normalized === `127.0.0.1:${port}` || normalized === `localhost:${port}`
+}
+
 function handleRequestEffect(
   req: import('node:http').IncomingMessage,
   res: import('node:http').ServerResponse,
@@ -187,11 +196,19 @@ function handleRequestEffect(
   listenPort: () => number,
 ) {
   return Effect.gen(function*() {
+    const port = listenPort()
+    if (!isAllowedHostHeader(req.headers.host, port)) {
+      res.statusCode = 403
+      res.setHeader('content-type', 'text/plain; charset=utf-8')
+      res.end('Forbidden')
+      return
+    }
+
     const url = yield* Effect.try({
       try: () =>
         new URL(
           req.url ?? '/',
-          `http://${req.headers.host ?? `127.0.0.1:${listenPort()}`}`,
+          `http://${req.headers.host ?? `127.0.0.1:${port}`}`,
         ),
       catch: (cause) => cause,
     })
@@ -221,6 +238,10 @@ function handleRequestEffect(
   )
 }
 
+function isPortBindConflict(error: unknown) {
+  return isErrorCode(error, 'EADDRINUSE') || isErrorCode(error, 'EACCES')
+}
+
 /**
  * Поднимает статический HTTP-сервер для SPA-сборки `@syrnike13/web`.
  */
@@ -237,7 +258,13 @@ export const startEmbeddedWebServerEffect = Effect.fn(
     )
   })
 
-  yield* listen(server, preferredPort)
+  if (preferredPort !== 0) {
+    yield* listen(server, preferredPort).pipe(
+      Effect.catchIf(isPortBindConflict, () => listen(server, 0)),
+    )
+  } else {
+    yield* listen(server, 0)
+  }
 
   const address = server.address()
   if (!address || typeof address === 'string') {

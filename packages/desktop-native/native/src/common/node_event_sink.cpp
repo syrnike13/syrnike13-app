@@ -133,13 +133,37 @@ bool NodeEventSink::emit(RuntimeEvent event) {
   }
   auto* payload = new (std::nothrow) RuntimeEvent(std::move(event));
   if (!payload) return false;
-  auto& callback = eventLane(*payload) == EventLane::realtime
-    ? realtime_callback_
-    : control_callback_;
+  const auto is_realtime = eventLane(*payload) == EventLane::realtime;
+  const auto is_input = payload->type == NativeEventType::Input;
+  auto& callback = is_realtime ? realtime_callback_ : control_callback_;
   const auto status = callback.NonBlockingCall(payload, deliver);
-  if (status == napi_ok) return true;
+  if (status == napi_ok) {
+    if (is_input) overflow_notified_.store(false);
+    return true;
+  }
   discardEvent(*payload);
   delete payload;
+  if (is_realtime) {
+    const auto drops = realtime_drops_.fetch_add(1) + 1;
+    // If an input event (especially key-up) is dropped under load, notify the
+    // control lane once per burst so hotkeys release any held actions cleanly.
+    if (is_input && status == napi_queue_full && !overflow_notified_.exchange(true)) {
+      auto* overflow = new (std::nothrow) RuntimeEvent();
+      if (overflow) {
+        overflow->type = NativeEventType::RuntimeError;
+        overflow->error = NativeError{
+          "input_queue_overflow",
+          "Dropped native input event under load (total drops: " + std::to_string(drops) + ")",
+          "input",
+          true,
+        };
+        if (control_callback_.NonBlockingCall(overflow, deliver) != napi_ok) {
+          delete overflow;
+          overflow_notified_.store(false);
+        }
+      }
+    }
+  }
   return false;
 }
 

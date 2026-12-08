@@ -227,14 +227,19 @@ class HooksRuntimeBinding final : public Napi::ObjectWrap<HooksRuntimeBinding> {
 
   ~HooksRuntimeBinding() {
     auto runtime = std::move(runtime_);
+    auto registry = std::move(registry_);
     if (!runtime) return;
     runtime->requestShutdown();
-    try {
-      runtime->shutdownAndWait();
-    } catch (...) {
-      // Always release the per-env singleton after a collected wrapper.
-    }
-    releaseRuntime(registry_, runtime);
+    // Never block the JS GC thread on a native thread join; keep the shared
+    // runtime alive on a detached cleanup thread until teardown finishes.
+    std::thread([runtime = std::move(runtime), registry = std::move(registry)]() mutable {
+      try {
+        runtime->shutdownAndWait();
+      } catch (...) {
+        // Always release the per-env singleton after a collected wrapper.
+      }
+      releaseRuntime(registry, runtime);
+    }).detach();
   }
 
  private:

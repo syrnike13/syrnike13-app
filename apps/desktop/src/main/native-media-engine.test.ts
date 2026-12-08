@@ -153,7 +153,7 @@ describe('native media product boundary', () => {
       const started = invoke(IPC.mediaRetryRuntime)
       ready()
       await started
-      for (const delay of [250, 1000]) {
+      for (const delay of [250, 1000, 3000, 8000]) {
         exit()
         await vi.advanceTimersByTimeAsync(delay)
         ready()
@@ -163,9 +163,9 @@ describe('native media product boundary', () => {
       await expect(invoke(IPC.mediaListDevices, 'audioinput')).rejects.toMatchObject({
         failure: { code: 'unexpected_exit' },
       })
-      expect(hosts).toHaveLength(3)
+      expect(hosts).toHaveLength(5)
       const retried = invoke(IPC.mediaRetryRuntime)
-      expect(hosts).toHaveLength(4)
+      expect(hosts).toHaveLength(6)
       ready()
       await expect(retried).resolves.toMatchObject({ status: 'ready' })
       const disposed = adapter.dispose()

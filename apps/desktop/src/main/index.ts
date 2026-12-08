@@ -59,6 +59,7 @@ import {
 } from './tray-icon'
 import {
   DESKTOP_APP_USER_MODEL_ID,
+  DESKTOP_RELEASE_CHANNEL,
   DESKTOP_RELEASE_METADATA,
 } from './desktop-app-identity'
 import {
@@ -121,6 +122,9 @@ function configureChromium() {
   }
 }
 
+const EMBEDDED_SERVER_PORT =
+  DESKTOP_RELEASE_CHANNEL === 'nightly' ? 47832 : 47831
+
 const resolveAppUrlEffect = Effect.fn('desktop.resolveAppUrl')(function*() {
   if (isDev) {
     return __WEB_DEV_URL__
@@ -129,7 +133,10 @@ const resolveAppUrlEffect = Effect.fn('desktop.resolveAppUrl')(function*() {
   if (embeddedServer) return embeddedServer.url
 
   const webDistRoot = resolveWebDistRoot()
-  embeddedServer = yield* startEmbeddedWebServerEffect(webDistRoot)
+  embeddedServer = yield* startEmbeddedWebServerEffect(
+    webDistRoot,
+    EMBEDDED_SERVER_PORT,
+  )
   return embeddedServer.url
 })
 
@@ -374,9 +381,7 @@ const createApp = Effect.fn('desktop.createApp')(function*() {
     try: () => {
       initializeDesktopAutoUpdate(
         () => mainWindow,
-        () => {
-          quitting = true
-        },
+        () => beginGracefulShutdown(),
       )
       configureDesktopOverlay(loadUrl, () => mainWindow, {
         settings: desktopLocalSettings.overlay,
@@ -499,6 +504,32 @@ const disposeAppResourcesEffect = Effect.fn('desktop.disposeResources')(
   },
 )
 
+function beginGracefulShutdown() {
+  quitting = true
+  if (shutdownComplete) return Promise.resolve()
+  if (shutdownPromise) return shutdownPromise
+  try {
+    armMediaProcessExitDeadline(APP_SHUTDOWN_TIMEOUT_MS)
+  } catch (error) {
+    console.error('[desktop] native process exit deadline failed', error)
+  }
+  shutdownPromise = Effect.runPromise(
+    disposeAppResourcesEffect().pipe(
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          console.error('[desktop] shutdown failed', cause)
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          shutdownComplete = true
+        }),
+      ),
+    ),
+  )
+  return shutdownPromise
+}
+
 configureChromium()
 
 if (setupSingleInstance()) {
@@ -582,25 +613,8 @@ if (setupSingleInstance()) {
     if (shutdownComplete) return
     event.preventDefault()
     if (shutdownPromise) return
-    try {
-      armMediaProcessExitDeadline(APP_SHUTDOWN_TIMEOUT_MS)
-    } catch (error) {
-      console.error('[desktop] native process exit deadline failed', error)
-    }
-    shutdownPromise = Effect.runPromise(
-      disposeAppResourcesEffect().pipe(
-        Effect.catchCause((cause) =>
-          Effect.sync(() => {
-            console.error('[desktop] shutdown failed', cause)
-          }),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            shutdownComplete = true
-            app.quit()
-          }),
-        ),
-      ),
-    )
+    void beginGracefulShutdown().finally(() => {
+      app.quit()
+    })
   })
 }

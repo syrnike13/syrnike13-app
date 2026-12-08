@@ -129,8 +129,10 @@ void WindowsMediaRuntime::updateScreenAudio(const screen::ScreenOwnerSnapshot& s
       const auto& source = screen.path.state == MediaPathState::Running && screen.selected_source
           ? screen.selected_source : screen.desired_source;
       if (source) target = source->audio_target;
-      if (!target) audio_target_failure_ = screen.audio_target_failure.value_or(EngineFailure{
-          "screen_audio_invalid_target", "Process audio requires an available window source", "screenAudio", true});
+      if (!target && screen.path.state != MediaPathState::Starting) {
+        audio_target_failure_ = screen.audio_target_failure.value_or(EngineFailure{
+            "screen_audio_invalid_target", "Process audio requires an available window source", "screenAudio", true});
+      }
     }
     if (target) next = audio::ScreenAudioIntent{
         system ? audio::ScreenAudioMode::system_exclude_client : audio::ScreenAudioMode::include_process_tree,

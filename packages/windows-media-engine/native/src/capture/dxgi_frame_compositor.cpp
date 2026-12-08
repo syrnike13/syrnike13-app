@@ -13,13 +13,19 @@ constexpr char shader[] = R"hlsl(
 cbuffer Config : register(b0) {
   uint rotation; uint rawWidth; uint rawHeight; uint cursorMode;
   int cursorX; int cursorY; uint cursorWidth; uint cursorHeight;
-  uint cursorVisible; uint padding0; uint padding1; uint padding2;
+  uint cursorVisible; uint sourceFormat; uint padding1; uint padding2;
 };
 Texture2D<float4> desktop : register(t0);
 Texture2D<uint4> cursor : register(t1);
 float4 vertex(uint id : SV_VertexID) : SV_Position {
   float2 points[3] = {float2(-1,-1), float2(-1,3), float2(3,-1)};
   return float4(points[id],0,1);
+}
+float3 linearToSrgb(float3 c) {
+  c = saturate(c);
+  float3 low = c * 12.92;
+  float3 high = 1.055 * pow(max(c, 1e-6), 1.0 / 2.4) - 0.055;
+  return lerp(high, low, step(c, 0.0031308));
 }
 float4 pixel(float4 position : SV_Position) : SV_Target {
   int2 output = int2(position.xy);
@@ -28,6 +34,19 @@ float4 pixel(float4 position : SV_Position) : SV_Target {
   if (rotation == 3) source = int2(int(rawWidth)-1-output.x, int(rawHeight)-1-output.y);
   if (rotation == 4) source = int2(int(rawWidth)-1-output.y, output.x);
   float3 color = desktop.Load(int3(source,0)).rgb;
+  if (sourceFormat == 1) {
+    // Windows scRGB linear HDR (R16G16B16A16_FLOAT): preserve SDR [0..1]
+    // cleanly while compressing HDR highlights above 1.0, then encode sRGB.
+    color = max(color, 0.0);
+    float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
+    if (luma > 1.0) {
+      float mapped = 1.0 + (luma - 1.0) / (1.0 + (luma - 1.0));
+      color *= mapped / luma;
+    }
+    color = linearToSrgb(color);
+  } else {
+    color = saturate(color);
+  }
   int2 local = output-int2(cursorX,cursorY);
   if (cursorVisible != 0 && local.x >= 0 && local.y >= 0 && local.x < int(cursorWidth) && local.y < int(cursorHeight)) {
     uint4 shape = cursor.Load(int3(local,0));
@@ -39,8 +58,19 @@ float4 pixel(float4 position : SV_Position) : SV_Target {
   return float4(color,1);
 }
 )hlsl";
+bool isSupportedDesktopFormat(DXGI_FORMAT format) noexcept {
+  return format == DXGI_FORMAT_B8G8R8A8_UNORM ||
+         format == DXGI_FORMAT_R16G16B16A16_FLOAT ||
+         format == DXGI_FORMAT_R10G10B10A2_UNORM;
+}
+std::uint32_t desktopFormatCode(DXGI_FORMAT format) noexcept {
+  if (format == DXGI_FORMAT_R16G16B16A16_FLOAT) return 1;
+  if (format == DXGI_FORMAT_R10G10B10A2_UNORM) return 2;
+  return 0;
+}
 struct Slot {
   std::atomic_bool busy{false};
+  DXGI_FORMAT desktop_format = DXGI_FORMAT_B8G8R8A8_UNORM;
   ComPtr<ID3D11Texture2D> desktop, output;
   ComPtr<ID3D11ShaderResourceView> desktop_view;
   ComPtr<ID3D11RenderTargetView> output_view;
@@ -124,7 +154,8 @@ struct alignas(16) Config {
   std::uint32_t rotation, raw_width, raw_height, cursor_mode = 0;
   std::int32_t cursor_x = 0, cursor_y = 0;
   std::uint32_t cursor_width = 0, cursor_height = 0, visible = 0;
-  std::uint32_t padding[3]{};
+  std::uint32_t source_format = 0;
+  std::uint32_t padding[2]{};
 };
 }  // namespace
 struct DxgiFrameCompositor::Impl {
@@ -240,10 +271,31 @@ void DxgiFrameCompositor::copyDesktop(std::size_t index, ID3D11Texture2D* source
   source->GetDesc(&description);
   if (description.Width != impl_->config.raw_width ||
       description.Height != impl_->config.raw_height ||
-      description.Format != DXGI_FORMAT_B8G8R8A8_UNORM || description.MipLevels != 1 ||
+      !isSupportedDesktopFormat(description.Format) || description.MipLevels != 1 ||
       description.ArraySize != 1 || description.SampleDesc.Count != 1)
     throw DxgiApiError("DXGI output dimensions/format changed", DXGI_ERROR_ACCESS_LOST);
-  impl_->pool->device->context()->CopyResource(impl_->pool->slots[index].desktop.Get(), source);
+  auto& slot = impl_->pool->slots[index];
+  if (slot.desktop_format != description.Format) {
+    D3D11_TEXTURE2D_DESC desktop_desc{};
+    desktop_desc.Width = impl_->config.raw_width;
+    desktop_desc.Height = impl_->config.raw_height;
+    desktop_desc.MipLevels = desktop_desc.ArraySize = 1;
+    desktop_desc.Format = description.Format;
+    desktop_desc.SampleDesc.Count = 1;
+    desktop_desc.Usage = D3D11_USAGE_DEFAULT;
+    desktop_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> next_desktop;
+    ComPtr<ID3D11ShaderResourceView> next_view;
+    auto* gpu = impl_->pool->device->device();
+    check(gpu->CreateTexture2D(&desktop_desc, nullptr, &next_desktop),
+          "DXGI desktop HDR slot allocation");
+    check(gpu->CreateShaderResourceView(next_desktop.Get(), nullptr, &next_view),
+          "DXGI desktop HDR SRV");
+    slot.desktop = std::move(next_desktop);
+    slot.desktop_view = std::move(next_view);
+    slot.desktop_format = description.Format;
+  }
+  impl_->pool->device->context()->CopyResource(slot.desktop.Get(), source);
 }
 void DxgiFrameCompositor::pointerPosition(POINT position, bool visible) noexcept {
   impl_->config.cursor_x = position.x;
@@ -285,6 +337,7 @@ std::shared_ptr<FrameResource> DxgiFrameCompositor::compose(std::size_t index) {
   std::scoped_lock lock(state.pool->device->contextMutex());
   auto* context = state.pool->device->context();
   auto* target = state.pool->slots[index].output_view.Get();
+  state.config.source_format = desktopFormatCode(state.pool->slots[index].desktop_format);
   context->UpdateSubresource(state.constant.Get(), 0, nullptr, &state.config, 0, 0);
   context->IASetInputLayout(nullptr);
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);

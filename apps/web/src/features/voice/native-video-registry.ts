@@ -393,8 +393,12 @@ export class NativeVideoRegistry {
         ? this.consumersFor(entry)
         : null
     if (!consumers) return () => undefined
-    const context = canvas.getContext('2d')
+    const context =
+      canvas.getContext('2d', { alpha: false, desynchronized: true }) ??
+      canvas.getContext('2d')
     if (!context) return () => undefined
+    context.imageSmoothingEnabled = true
+    context.imageSmoothingQuality = 'high'
 
     const token = Symbol(trackId)
     const presentation = entry?.presentation ??
@@ -921,6 +925,8 @@ function drawFrame(consumer: CanvasConsumer, frame: VideoFrame) {
     consumer.backingHeight = backing.height
     consumer.canvas.width = backing.width
     consumer.canvas.height = backing.height
+    consumer.context.imageSmoothingEnabled = true
+    consumer.context.imageSmoothingQuality = 'high'
   }
   consumer.context.drawImage(frame, 0, 0, backing.width, backing.height)
   consumer.onFrame?.()
